@@ -349,17 +349,80 @@ describe('computeTaxYearView', () => {
     expect(categories(result)).toEqual([]);
   });
 
-  it('says that a currency conversion in a depa belongs in avsnitt C', () => {
-    const cash = { assetId: '', assetSymbol: '', quantity: 0, date: '2024-02-01', sourceGroupId: 'g', subtype: 'FXEXCHANGE' };
-    const result = view({
-      rates: { EUR: [{ date: '2024-01-01', rate: 11 }] },
-      activities: [
-        activity({ ...cash, activityType: 'TRANSFER_OUT', amount: 1100 }),
-        activity({ ...cash, activityType: 'TRANSFER_IN', currency: 'EUR', amount: 100 }),
-      ],
+  describe('avsnitt C', () => {
+    const cash = { assetId: '', assetSymbol: '', quantity: 0 };
+    const link = { ...cash, sourceGroupId: 'g', subtype: 'FXEXCHANGE' };
+    const rates = { EUR: [{ date: '2023-12-29', rate: 10 }, { date: '2024-06-03', rate: 12 }] };
+    const conversionIn = [
+      activity({ ...link, activityType: 'TRANSFER_OUT', date: '2024-01-02', amount: 1010 }),
+      activity({ ...link, activityType: 'TRANSFER_IN', date: '2024-01-02', currency: 'EUR', amount: 100 }),
+    ];
+
+    it('taxes the gain on a foreign balance, at what was paid for it', () => {
+      const result = view({
+        rates,
+        activities: [
+          ...conversionIn,
+          activity({ ...cash, activityType: 'WITHDRAWAL', date: '2024-06-03', currency: 'EUR', amount: 100 }),
+        ],
+      });
+      expect(result.sectionC.rows.map((r) => [r.symbol, r.forsaljningspris, r.omkostnadsbelopp])).toEqual([
+        ['EUR', 1200, 1010],
+      ]);
+      expect(result.kapitalOverskott).toBeCloseTo(190);
+      expect(categories(result)).toEqual([]);
     });
-    expect(result.depa.rows).toEqual([]);
-    expect(categories(result)).toEqual(['Currency conversions not declared here']);
+
+    it('sees a purchase and a sale as money leaving and entering the balance', () => {
+      const result = view({
+        rates,
+        activities: [
+          ...conversionIn,
+          activity({ activityType: 'BUY', date: '2024-01-02', currency: 'EUR', quantity: 1, amount: 100 }),
+          activity({ activityType: 'SELL', date: '2024-06-03', currency: 'EUR', quantity: 1, amount: 110 }),
+          activity({ ...cash, activityType: 'WITHDRAWAL', date: '2024-06-03', currency: 'EUR', amount: 110 }),
+        ],
+      });
+      // 100 EUR bought for 1010 and spent at 1000: the 10 is lost when the balance empties.
+      expect(result.sectionC.rows.map((r) => Math.round(r.result))).toEqual([-10]);
+      expect(result.depa.netResult).toBeCloseTo(320);
+    });
+
+    it('leaves an ISK alone', () => {
+      const result = view({
+        rates,
+        activities: [
+          activity({ ...cash, accountId: 'isk', activityType: 'DEPOSIT', date: '2024-01-02', currency: 'EUR', amount: 100 }),
+          activity({ ...cash, accountId: 'isk', activityType: 'WITHDRAWAL', date: '2024-06-03', currency: 'EUR', amount: 100 }),
+        ],
+      });
+      expect(result.sectionC.rows).toEqual([]);
+    });
+
+    const sold = (assetName: string) =>
+      view({
+        activities: [
+          activity({ activityType: 'BUY', date: '2024-01-10', assetName, amount: 200 }),
+          activity({ activityType: 'SELL', date: '2024-03-10', assetName, amount: 100 }),
+        ],
+      });
+
+    it('puts a Swedish fixed-income fund there, with the loss counted in full', () => {
+      const result = sold('Korta räntefonden');
+      expect(result.depa.rows).toEqual([]);
+      expect(result.sectionC.rows).toHaveLength(1);
+      expect(result.kapitalOverskott).toBe(-100);
+    });
+
+    it('keeps an equity-linked bond in avsnitt A', () => {
+      expect(sold('Aktieindexobligation 12').depa.rows).toHaveLength(1);
+    });
+
+    it('asks about the ones that can go either way', () => {
+      const result = sold('Global Bond UCITS ETF');
+      expect(result.depa.rows).toHaveLength(1);
+      expect(categories(result)).toEqual(['Sales that may belong in avsnitt C']);
+    });
   });
 
   it('carries the cost over a rename booked as a transfer pair', () => {
@@ -441,21 +504,14 @@ describe('computeTaxYearView', () => {
     ]);
   });
 
-  it('points out interest paid, which it does not deduct', () => {
+  it('deducts interest paid, and says what it takes', () => {
     const result = view({
       activities: [activity({ activityType: 'FEE', subtype: 'INTEREST_CHARGE', date: '2024-03-10', amount: 40 })],
     });
-    expect(categories(result)).toEqual(['Interest paid, not deducted here']);
-  });
-
-  it('points out sales that belong in avsnitt C', () => {
-    const result = view({
-      activities: [
-        activity({ activityType: 'BUY', date: '2024-01-10', assetName: 'Korta räntefonden', amount: 100 }),
-        activity({ activityType: 'SELL', date: '2024-03-10', assetName: 'Korta räntefonden', amount: 110 }),
-      ],
-    });
-    expect(categories(result)).toEqual(['Sales that may belong in avsnitt C']);
+    expect(result.interestPaid).toBe(40);
+    expect(result.depa.fees).toBe(0);
+    expect(result.kapitalOverskott).toBe(-40);
+    expect(categories(result)).toEqual(['Interest paid, deducted in full']);
   });
 
   describe('exchange rates', () => {

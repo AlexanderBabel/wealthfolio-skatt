@@ -1,18 +1,20 @@
 /**
- * BLANKETTER.SRU / INFO.SRU for K4 avsnitt A - the file pair Skatteverket's
+ * BLANKETTER.SRU / INFO.SRU for K4 - the file pair Skatteverket's
  * e-service accepts as an upload alongside Inkomstdeklaration 1.
  *
  * Field codes and types are from Skatteverket's own K4 faltnamnstabell, read for
- * 2014P4, 2020P4 and 2023P4-2026P4 in the zips under "Teknisk information om
- * filoverforing". Two sections are modelled:
+ * 2017P4-2026P4 in the zips under "Teknisk information om
+ * filoverforing". Three sections are modelled:
  *
  *   A  marknadsnoterade delagarratter - listed shares, ETFs included.
  *      Nine rows per blankett, totals to ruta 54 / 81.
+ *   C  marknadsnoterade obligationer, valuta m.m. - currency gains and
+ *      Swedish fixed-income funds. Seven rows per blankett, to ruta 7.2 / 8.1.
  *   D  ovriga vardepapper, andra tillgangar - where kryptovaluta belongs.
  *      Only SEVEN rows per blankett, and the totals carry their own codes
  *      to ruta 64 / 83, where Skatteverket applies the 70 % on the loss.
  *
- * Avsnitt B and C are still left out rather than guessed at.
+ * Avsnitt B (uppskov) is left out rather than guessed at.
  */
 
 import { plainNumber } from './csv';
@@ -35,6 +37,7 @@ const K4_BLANKETT_SUFFIX = 'P4';
  */
 const SECTIONS = {
   A: { first: 3100, rowsPerPage: 9, sum: [3300, 3301, 3304, 3305] },
+  C: { first: 3310, rowsPerPage: 7, sum: [3400, 3401, 3403, 3404] },
   D: { first: 3410, rowsPerPage: 7, sum: [3500, 3501, 3503, 3504] },
 } as const;
 
@@ -43,7 +46,7 @@ const BETECKNING_MAX_LENGTH = 80;
 
 /**
  * From tax year 2025 the Antal field in avsnitt D takes decimals (Decimal12_8).
- * Before that, and in avsnitt A still, it is a whole number (Numeriskt_B).
+ * Before that, and in avsnitt A and C still, it is a whole number (Numeriskt_B).
  */
 const DECIMAL_ANTAL_D_FROM = 2025;
 
@@ -172,7 +175,7 @@ function sectionLines(section: keyof typeof SECTIONS, year: number, page: K4Summ
 }
 
 /**
- * One blankett carries both sections, so the two paginate together: a filing
+ * One blankett carries all sections, so they paginate together: a filing
  * with 12 share rows and 3 crypto rows is two blanketter, the crypto rows
  * riding along on the first.
  */
@@ -182,10 +185,12 @@ export function buildBlanketterSru(
   year: number,
   now: Date,
   cryptoRows: K4Summary[] = [],
+  sectionCRows: K4Summary[] = [],
 ): string {
   const pagesA = paginate(rows, SECTIONS.A.rowsPerPage);
+  const pagesC = paginate(sectionCRows, SECTIONS.C.rowsPerPage);
   const pagesD = paginate(cryptoRows, SECTIONS.D.rowsPerPage);
-  const pageCount = Math.max(pagesA.length, pagesD.length);
+  const pageCount = Math.max(pagesA.length, pagesC.length, pagesD.length);
   const identitet = `${filer.personnummer} ${stamp(now)}`;
   const lines: string[] = [];
 
@@ -194,6 +199,7 @@ export function buildBlanketterSru(
     lines.push(`#IDENTITET ${identitet}`);
     lines.push(`#NAMN ${text(filer.name)}`);
     lines.push(...sectionLines('A', year, pagesA[pageIndex]));
+    lines.push(...sectionLines('C', year, pagesC[pageIndex]));
     lines.push(...sectionLines('D', year, pagesD[pageIndex]));
     lines.push(`#UPPGIFT 7014 ${pageIndex + 1}`);
     lines.push('#BLANKETTSLUT');

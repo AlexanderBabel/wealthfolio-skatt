@@ -125,11 +125,14 @@ export function buildCryptoEvents(all: Activity[], helpers: CryptoHelpers): Cryp
       const arrived = quantityOf(other);
       events.push({ ...base, kind: 'MOVE', quantity: arrived, toAccountId: other.accountId, amountSek: 0 });
       if (quantity - arrived > 1e-9) {
-        events.push({ ...base, kind: 'REMOVE', quantity: quantity - arrived, amountSek: 0 });
+        // Paying for a service with a coin is a disposal of that coin, for what the service cost.
+        const fee = quantity - arrived;
+        const amountSek = (toSek(a) / quantity) * fee;
+        events.push({ ...base, kind: amountSek > 0 ? 'DISPOSE' : 'REMOVE', quantity: fee, amountSek });
         warn(
           'Network fees paid in crypto',
           `${a.accountName}: ${a.assetSymbol} on ${base.date}, ${arrived} arrived of ${quantity} sent. The ` +
-            `difference is taken off the holding and not counted as a sale.`,
+            `difference is ${amountSek > 0 ? 'counted as sold for what it was worth' : 'taken off the holding, with no value to count it as sold for'}.`,
         );
       }
       continue;

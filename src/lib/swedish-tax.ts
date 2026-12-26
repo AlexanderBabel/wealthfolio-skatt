@@ -173,7 +173,11 @@ export interface K4Summary {
   forlust: number;
 }
 
-/** Amounts go on K4 in whole kronor, and a row's result has to follow from what is printed on it. */
+/**
+ * Amounts go on K4 in whole kronor, to the nearest: Skatteverket's own example
+ * (Anela, 0.4 of 0.7 bitcoin for 30 000) writes 17 142.86 as 17 143. And a row's result has to
+ * follow from what is printed on it.
+ */
 function k4Line(row: Pick<K4Row, 'symbol' | 'name' | 'quantity' | 'forsaljningspris' | 'omkostnadsbelopp'>): K4Summary {
   const forsaljningspris = Math.round(row.forsaljningspris);
   const omkostnadsbelopp = Math.round(row.omkostnadsbelopp);
@@ -250,6 +254,12 @@ export interface TaxYearInput {
   iskWithholdingSek: number;
   /** Tax held back from depa dividends and interest. Informational only. */
   depaWithholdingSek?: number;
+  /** Symbols in `events` that are declared in avsnitt C: Swedish fixed-income funds and bonds. */
+  sectionCSymbols?: Set<string>;
+  /** Gains and losses on foreign cash during the year, avsnitt C. */
+  currencyRows?: K4Row[];
+  /** Interest paid on loans, SEK. */
+  interestPaidSek?: number;
   /** Depa fees. Forvaltningsutgifter, not deductible since 2016. */
   depaFeesSek: number;
   /** One entry per fund/ETF symbol held in a depa on 1 January. */
@@ -320,6 +330,16 @@ export interface TaxYearResult {
     /** Dividend and interest payments making up those two totals. */
     incomeRows: IncomeRow[];
   };
+  /** K4 avsnitt C: foreign cash, Swedish bonds and fixed-income funds. */
+  sectionC: {
+    rows: K4Row[];
+    /** Goes to ruta 7.2. */
+    gains: number;
+    /** Goes to ruta 8.1, where it is deducted in full rather than at 70 %. */
+    losses: number;
+  };
+  /** Ranteutgifter, deducted in full (ruta 8.1). */
+  interestPaid: number;
   crypto: {
     /** One row per disposal - Skatteverket asks for crypto that way. */
     rows: K4Row[];
@@ -574,7 +594,14 @@ export function computeTaxYear(input: TaxYearInput): TaxYearResult {
   const allowance = configuredAllowance ?? 0;
 
   const isk = computeIsk(input.isk, rate, allowance);
-  const { rows, warnings } = computeDisposals(input.events, input.year);
+  const listed = computeDisposals(input.events, input.year);
+  const { warnings } = listed;
+  const inSectionC = (r: K4Row) => !!input.sectionCSymbols?.has(r.symbol);
+  const rows = listed.rows.filter((r) => !inSectionC(r));
+  const sectionCRows = [...listed.rows.filter(inSectionC), ...(input.currencyRows ?? [])];
+  const sectionCGains = sectionCRows.reduce((s, r) => s + Math.max(r.result, 0), 0);
+  const sectionCLosses = sectionCRows.reduce((s, r) => s + Math.max(-r.result, 0), 0);
+  const interestPaid = input.interestPaidSek ?? 0;
 
   // A year without a published rate is still a perfectly good depa year, so it
   // is reported rather than refused - only the ISK half goes missing.
@@ -627,6 +654,9 @@ export function computeTaxYear(input: TaxYearInput): TaxYearResult {
     input.interestSek +
     fundSchablonintakt +
     cryptoDeductible +
+    sectionCGains -
+    sectionCLosses -
+    interestPaid +
     cryptoRewards;
 
   let tax = 0;
@@ -670,6 +700,8 @@ export function computeTaxYear(input: TaxYearInput): TaxYearResult {
       fundSchablonintakt,
       incomeRows: [...(input.incomeRows ?? [])].sort((a, b) => b.date.localeCompare(a.date)),
     },
+    sectionC: { rows: sectionCRows, gains: sectionCGains, losses: sectionCLosses },
+    interestPaid,
     crypto: {
       rows: cryptoDisposals.rows,
       gains: cryptoGains,

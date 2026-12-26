@@ -47,3 +47,11 @@ export function directionOf(a: Activity): 'IN' | 'OUT' | undefined {
   if (a.activityType === 'TRANSFER_OUT' || a.subtype === 'CONVERSION_OUT') return 'OUT';
   return undefined;
 }
+
+/** Whether a row puts money into the account (1), takes it out (-1), or moves none (0). */
+export function cashSign(a: Activity): 1 | -1 | 0 {
+  if (directionOf(a)) return isCash(a) && a.activityType !== 'ADJUSTMENT' ? (directionOf(a) === 'IN' ? 1 : -1) : 0;
+  if (isPaidInKind(a)) return 0;
+  if (['DEPOSIT', 'SELL', 'DIVIDEND', 'INTEREST', 'CREDIT'].includes(a.activityType)) return 1;
+  return ['WITHDRAWAL', 'BUY', 'FEE', 'TAX'].includes(a.activityType) ? -1 : 0;
+}

@@ -88,14 +88,15 @@ numbers, or typing them into the web form yourself.
 > The filenames matter. Skatteverket rejects a renamed duplicate such as `blanketter (1).sru`,
 > so save into an empty folder rather than one that already holds last year's.
 
-Covers **K4 avsnitt A** (listed shares and ETFs) and **K4 avsnitt D** (crypto). Field codes come
+Covers **K4 avsnitt A** (listed shares and ETFs), **avsnitt C** (currency, Swedish fixed income) and
+**avsnitt D** (crypto). Field codes come
 from Skatteverket's own K4 fältnamnstabell (`K4-<year>P4`, under
 [Teknisk information om filöverföring](https://skatteverket.se/foretag/inkomstdeklaration/forredovisningsbyraer/tekniskinformationomfiloverforing.4.13948c0e18e810bfa0cca8.html)): A at 3100–3185
 with totals 3300/3301/3304/3305, D at 3410–3475 with totals 3500/3501/3503/3504. Both sections
 share the same blanketter and paginate at different rates — nine rows per page for A, seven
 for D — the way the paper form does.
 
-- **Quantities.** Antal is a whole number in avsnitt A, and in avsnitt D up to tax year 2024;
+- **Quantities.** Antal is a whole number in avsnitt A and C, and in avsnitt D up to tax year 2024;
   from 2025 avsnitt D takes eight decimals. Fractions are rounded where they have to be, and the
   optional field is left out below one half. The amounts are not affected.
 - **Funds that are already on your return.** Swedish fund companies report your sales, and
@@ -210,6 +211,20 @@ a sale, and nothing in the import tells the two apart.
 held back has a line of its own, and is never deducted. A reinvested dividend is both a dividend
 and a purchase.
 
+**Foreign cash** is a claim on the bank, and declared in **K4 avsnitt C**. Every withdrawal, a share
+purchase included, is the bank paying part of it back and uses up omkostnadsbelopp equal to its own
+value. Nothing is declared until all of it is used; after that, what comes out is gain. A loss is
+declared when the balance is empty, and counts in full. Skatteverket's worked examples
+([Utländsk valuta](https://www.skatteverket.se/privat/skatter/vardepapper/omovrigavardepapper/utlandskvaluta.4.233f91f71260075abe8800098753.html))
+are the tests. A balance that goes below zero has rows missing, or is a loan, and gives a warning
+instead of a figure. A sale you convert to SEK within 30 days may instead be declared at the rate of
+the conversion, as one figure in avsnitt A; the addon keeps the two apart, and the sum is the same.
+
+**Interest paid** (rows with the subtype `INTEREST_CHARGE`, in a depå or an ISK) is deducted in full
+and belongs in ruta 8.1. That takes a loan with approved security: without it half is deductible for
+2025, in ruta 8.8, and nothing from 2026
+([Avdrag för ränteutgifter](https://www.skatteverket.se/privat/deklaration/avdragforprivatpersoner/avdragforranteutgifter.106.1b39a64a1919eabb488b87.html)).
+
 ## Crypto
 
 Kryptovaluta is not a delägarrätt. It is an *annan tillgång*, declared on **K4 avsnitt D**, and
@@ -244,8 +259,8 @@ addon warns when it books any, and those you fix by hand.
 
 Moving a coin between two of your own accounts, both marked Crypto, is not a disposal — the
 pooled cost carries across, same as between two depås. If a little less arrives than left, the
-difference is a network fee paid in the coin: it is taken off the holding with no gain booked, and
-warned about, because paying with a coin can be a disposal. A transfer out with no traceable
+difference is a network fee paid in the coin. Paying for a service with a coin is a disposal of it, so
+that sliver is booked as sold for what it was worth, with a warning. A transfer out with no traceable
 destination is removed from the holding without a taxable event, and warned about.
 
 The export writes **one K4 row per disposal** for crypto, where avsnitt A is summarised per
@@ -300,16 +315,15 @@ Contributions welcome; these are deliberate omissions rather than oversights.
 
 | Missing | Why, and what it would take |
 |---|---|
-| **K4 avsnitt C in the SRU export** | The export covers avsnitt A (listed shares, ETFs included) and avsnitt D (crypto) — the sections this addon computes disposals for. Currency gains (avsnitt C, see below) are not modelled, so they are not in the export either. Bonds, fixed-income funds and exchange-traded notes that may belong in avsnitt C are counted in A, with a warning. Unlisted securities also belong in avsnitt D but are not detected as such; only accounts you mark **Crypto** feed that section. |
+| **Precise avsnitt C** | SEK bonds and räntefonder are recognised by name. Foreign ones, and exchange-traded notes, are counted in A with a warning. Unlisted securities also belong in avsnitt D but are not detected as such; only accounts you mark **Crypto** feed that section. |
 | **Mining income, and airdrops you did nothing for** | Every unmatched incoming crypto transfer is booked as capital income at its value on arrival. That is right for staking and earn rewards. Mined coins belong in inkomst av tjänst, and a pure airdrop may be untaxed on receipt — the addon warns, but you adjust those by hand. |
 | **Kapitalförsäkring** | Different formula: value on 1 Jan plus premiums paid, those in the second half counted at half. It shares the fribelopp with ISK, so adding it changes the ISK numbers too. |
 | **Withholding tax the import left out** | Dividends are counted gross when the tax is on the row. If your import only has the net payment, the addon cannot recover the rest, and you add it by hand. |
-| **Return of capital and notional distributions** | Not taken off the omkostnadsbelopp. Warned about. |
-| **Deductible interest** | Interest you paid, on a margin loan for example, is warned about but not deducted. |
+| **Return of capital and notional distributions** | Counted as a dividend, and not taken off the omkostnadsbelopp. No published Skatteverket answer was found for a listed foreign company. Warned about. |
 | **Spin-offs (lex Asea)** | Shares that arrive from no depå of yours are booked at the cost on the row, with a warning. Splitting the parent's cost needs the ratio Skatteverket publishes. |
 | **Avräkning av utländsk skatt** | The real spärrbelopp prorates against income the addon cannot see. |
-| **Avsnitt C (currency gains)** | Disposing of a foreign currency balance is itself a taxable event. Not modelled. |
-| **Riksbank fixings** | Amounts are converted with Wealthfolio's own daily rate history for the date of the transaction, not the Riksbank fixing a declaration would use. Small, but it is a difference. |
+| **Currency gains outside a depå** | Only the foreign cash in accounts marked Depå is followed. A foreign bank account, or euros on a crypto exchange, is a claim taxed the same way. |
+| **Riksbank fixings** | Amounts are converted with Wealthfolio's own daily rate history for the date of the transaction, not the Riksbank rate that applies when nothing was exchanged. Measured over 2025 the two typically differ by 0.15 % for EUR and 0.26 % for USD, by 2 % on the worst day, and not in one direction. Reading the Riksbank's would take a network permission. |
 | **Precise fund classification** | Whether a foreign holding counts as a fund for schablonintäkt purposes is a case-by-case legal question for anything that is not a plain UCITS fund. The addon's guess is a good proxy but not authoritative — a warning is raised whenever a holding could not be classified at all, or when Wealthfolio's own classification disagrees with what the name suggests. Check anything unusual by hand. |
 
 ## Development
@@ -334,6 +348,7 @@ src/
   lib/          pure logic, no host API and no React
     swedish-tax.ts    the rules: schablonintäkt, genomsnittsmetoden, avsnitt D
     transfers.ts      which transfer legs belong together
+    currency.ts       foreign cash -> K4 avsnitt C
     crypto-events.ts  activities -> K4 avsnitt D events (swaps, rewards)
     sru.ts            INFO.SRU / BLANKETTER.SRU writers, Skatteverket field codes
     csv.ts, dates.ts, activities.ts, storage.ts

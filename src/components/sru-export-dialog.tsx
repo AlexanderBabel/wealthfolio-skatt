@@ -64,13 +64,15 @@ export function SruExportDialog({
 
   const year = result.year;
   const k4Summary = summarizeK4(result.depa.rows);
+  const sectionCRows = summarizeK4(result.sectionC.rows);
   const cryptoRows = detail
     ? detailK4(result.crypto.rows)
     : summarizeK4(result.crypto.rows, { separateLosses: true });
   const roundedAntal =
     k4Summary.some((r) => Number(antalFor('A', year, r.quantity)) !== r.quantity) ||
+    sectionCRows.some((r) => Number(antalFor('C', year, r.quantity)) !== r.quantity) ||
     cryptoRows.some((r) => Math.abs(Number(antalFor('D', year, r.quantity)) - r.quantity) > 1e-8);
-  const nothingToFile = k4Summary.length === 0 && cryptoRows.length === 0;
+  const nothingToFile = k4Summary.length === 0 && sectionCRows.length === 0 && cryptoRows.length === 0;
 
   const { data: saved } = useQuery({
     queryKey: ['skatt', 'filer'],
@@ -106,7 +108,7 @@ export function SruExportDialog({
       // The exact name BLANKETTER.SRU matters - Skatteverket's service
       // rejects a renamed duplicate such as "blanketter (1).sru".
       await ctx.api.files.openSaveDialog(
-        toLatin1(buildBlanketterSru(k4Summary, next, year, new Date(), cryptoRows)),
+        toLatin1(buildBlanketterSru(k4Summary, next, year, new Date(), cryptoRows, sectionCRows)),
         'BLANKETTER.SRU',
       );
     },
@@ -153,6 +155,12 @@ export function SruExportDialog({
             </div>
             <div className="flex items-baseline justify-between gap-4">
               <span>
+                Avsnitt C <span className="text-muted-foreground">currency and fixed income</span>
+              </span>
+              <span className="tabular-nums text-muted-foreground">{sectionCRows.length} rows</span>
+            </div>
+            <div className="flex items-baseline justify-between gap-4">
+              <span>
                 Avsnitt D <span className="text-muted-foreground">crypto</span>
               </span>
               <span className="tabular-nums text-muted-foreground">{cryptoRows.length} rows</span>
@@ -168,7 +176,7 @@ export function SruExportDialog({
                 rounded, or left out below one half. The amounts are not affected.
               </p>
             ) : null}
-            {k4Summary.length > 0 ? (
+            {k4Summary.length + sectionCRows.length > 0 ? (
               <p className="pt-0.5 text-xs text-muted-foreground">
                 Fund sales already filled in on your return must not be in K4 too, or they are
                 taxed twice. Remove those rows before you upload.

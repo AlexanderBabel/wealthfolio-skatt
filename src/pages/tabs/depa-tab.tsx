@@ -21,6 +21,7 @@ import { SortableHead, useTableSort } from '../../components/sortable-table';
 import { k4Csv } from '../../lib/csv';
 import { summarizeK4, type K4Row, type TaxYearResult } from '../../lib/swedish-tax';
 import { FundHoldings } from './fund-holdings';
+import { SectionC } from './section-c';
 
 export function DepaTab({
   ctx,
@@ -31,7 +32,7 @@ export function DepaTab({
   result: TaxYearResult;
   currency: string;
 }) {
-  const { depa } = result;
+  const { depa, sectionC } = result;
   const schablonWins = depa.rows.filter((r) => r.schablonBetter);
   const k4Summary = summarizeK4(depa.rows);
 
@@ -53,7 +54,8 @@ export function DepaTab({
   });
 
   const totalCapitalIncome =
-    depa.deductibleResult + depa.dividends + depa.interest + depa.fundSchablonintakt;
+    depa.deductibleResult + depa.dividends + depa.interest + depa.fundSchablonintakt +
+    sectionC.gains - sectionC.losses - result.interestPaid;
 
   const summary: Array<[string, number, string?]> = [
     ['Gains', depa.gains],
@@ -64,6 +66,8 @@ export function DepaTab({
     ['Tax withheld', depa.withholding, 'not deducted — may be credited as avräkning'],
     ['Fees', depa.fees, 'not deductible — förvaltningsutgifter'],
     ['Fund schablonintäkt', depa.fundSchablonintakt, 'see the table below'],
+    ['Currency and fixed income', sectionC.gains - sectionC.losses, 'avsnitt C, see below'],
+    ['Interest paid', -result.interestPaid, 'ränteutgifter, ruta 8.1, ISK loans included'],
     ['Total capital income', totalCapitalIncome],
   ];
 
@@ -185,6 +189,10 @@ export function DepaTab({
           </>
         )}
       </Section>
+
+      <Separator />
+
+      <SectionC result={result} currency={currency} />
 
       <Separator />
 

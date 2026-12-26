@@ -206,16 +206,47 @@ describe('buildCryptoEvents', () => {
     expect(rewards).toEqual([]);
   });
 
-  it('does not tax a wallet move that lost its network fee on the way', () => {
+  it('sells the coins that paid the network fee of a wallet move, and only those', () => {
     const { events, rewards, warnings } = paired([
       activity({ activityType: 'TRANSFER_OUT', quantity: 1, amount: 1000 }),
       activity({ activityType: 'TRANSFER_IN', accountId: 'wallet-2', quantity: 0.99, amount: 990 }),
     ]);
     expect(rewards).toEqual([]);
-    expect(events.map((e) => e.kind)).toEqual(['MOVE', 'REMOVE']);
+    expect(events.map((e) => e.kind)).toEqual(['MOVE', 'DISPOSE']);
     expect(events[0].quantity).toBeCloseTo(0.99, 12);
     expect(events[1].quantity).toBeCloseTo(0.01, 12);
+    // A hundredth of a coin worth 10 000 SEK.
+    expect(events[1].amountSek).toBeCloseTo(100, 6);
     expect(warnings.map((w) => w.category)).toEqual(['Network fees paid in crypto']);
+  });
+
+  it('carries the cost over a coin that was migrated in place', () => {
+    const leg = { activityType: 'ADJUSTMENT', sourceGroupId: 'g' };
+    const { events, rewards } = paired([
+      activity({ ...leg, subtype: 'CONVERSION_OUT', assetSymbol: 'OLD', quantity: 5, amount: 100 }),
+      activity({ ...leg, subtype: 'CONVERSION_IN', assetSymbol: 'NEW', quantity: 50, amount: 100 }),
+    ]);
+    expect(events.map((e) => [e.kind, e.fromSymbol, e.replacedQuantity, e.symbol, e.quantity])).toEqual([
+      ['REBOOK', 'OLD', 5, 'NEW', 50],
+    ]);
+    expect(rewards).toEqual([]);
+  });
+
+  it('swaps a coin for the arrival closest to it in value', () => {
+    const { events } = paired([
+      activity({ activityType: 'TRANSFER_OUT', assetSymbol: 'AAA', amount: 100 }),
+      activity({ activityType: 'TRANSFER_IN', assetSymbol: 'BBB', amount: 60 }),
+      activity({ activityType: 'TRANSFER_IN', assetSymbol: 'CCC', amount: 98 }),
+    ]);
+    expect(events.find((e) => e.kind === 'DISPOSE')?.amountSek).toBe(980);
+  });
+
+  it('takes a network fee off the holding when nothing says what it was worth', () => {
+    const { events } = paired([
+      activity({ activityType: 'TRANSFER_OUT', quantity: 1, amount: 0 }),
+      activity({ activityType: 'TRANSFER_IN', accountId: 'wallet-2', quantity: 0.99, amount: 0 }),
+    ]);
+    expect(events.map((e) => e.kind)).toEqual(['MOVE', 'REMOVE']);
   });
 
   it('does not tax coins that came from an account of your own outside crypto', () => {

@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import {
   amountOf,
+  cashSign,
   directionOf,
   feeOf,
   grossOf,
@@ -13,6 +14,7 @@ import {
   type Activity,
 } from '../lib/activities';
 import { buildCryptoEvents } from '../lib/crypto-events';
+import { currencyDisposals, type CashMove } from '../lib/currency';
 import { day, dayBefore, daysBetween, lastOnOrBefore, today } from '../lib/dates';
 import {
   computeTaxYear,
@@ -45,7 +47,12 @@ const STALE_DAYS = 10;
 const CONVERSION_TOLERANCE = 0.03;
 /** Network fees take a sliver of a coin that moves between wallets. */
 const NETWORK_FEE_TOLERANCE = 0.02;
-/** Bonds, rate funds and exchange-traded notes: K4 avsnitt C, or not always avsnitt A. */
+/**
+ * Bonds and fixed-income funds in SEK, which Skatteverket's table puts in K4
+ * avsnitt C. Equity-linked bonds are in A, and premium bonds in D.
+ */
+const SWEDISH_FIXED_INCOME = /r[äa]ntef|(?<!index|premie)obligation|statsskuldv/i;
+/** Foreign ones can be either A or C, and exchange-traded notes depend on the prospectus. */
 const SECTION_C_PATTERN = /r[äa]ntef|obligation|\bbonds?\b|treasur|\bgilts?\b|money market|\bET[CN]\b|certifi[ck]at/i;
 
 /** The whole year, from the loaded portfolio. Pure, so it can be tested and timed without React. */
@@ -171,9 +178,11 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
   }
   const cashByAccountDay = (a: Activity) => cashByDay.get(`${a.accountId}|${day(a.date)}`) ?? [];
 
-  const conversions: Activity[] = [];
+  /** The two legs of every conversion, each pointing at the other. */
+  const converted = new Map<Activity, Activity>();
   for (const [key, group] of cashByDay) {
-    if (key.slice(-10, -6) !== String(year)) continue;
+    // Foreign cash in a depa has a history; for the rest only this year matters.
+    if (key.slice(-10, -6) !== String(year) && wrapperOf(group[0].accountId) !== 'DEPA') continue;
     const isIn = (a: Activity) => a.activityType === 'DEPOSIT' || directionOf(a) === 'IN';
     const outs = group.filter((a) => !isIn(a));
     for (const into of group.filter(isIn)) {
@@ -191,7 +200,7 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
         });
       if (!out) continue;
       notDeposited.add(into).add(out);
-      conversions.push(into);
+      converted.set(into, out).set(out, into);
       if (!linked && wrapperOf(into.accountId) === 'ISK') {
         warn(
           'Deposits read as currency conversions',
@@ -275,10 +284,12 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
   const isDepa = (a: Activity) => wrapperOf(a.accountId) === 'DEPA';
   const events: SecurityEvent[] = [];
   const symbolNames = new Map<string, string>();
+  const sectionCSymbols = new Set<string>();
 
   for (const a of activities) {
     if (!isDepa(a) || isCash(a)) continue;
     if (a.assetName && !symbolNames.has(a.assetSymbol)) symbolNames.set(a.assetSymbol, a.assetName);
+    if (a.currency === 'SEK' && SWEDISH_FIXED_INCOME.test(a.assetName ?? '')) sectionCSymbols.add(a.assetSymbol);
     const date = day(a.date);
     const quantity = quantityOf(a);
     const base = {
@@ -372,11 +383,11 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
 
   for (const a of inYear.filter(isDepa)) {
     const where = `${a.accountName}: ${a.assetSymbol || a.currency} on ${day(a.date)}`;
-    if (a.activityType === 'SELL' && SECTION_C_PATTERN.test(a.assetName ?? '')) {
+    if (a.activityType === 'SELL' && !sectionCSymbols.has(a.assetSymbol) && SECTION_C_PATTERN.test(a.assetName ?? '')) {
       warn(
         'Sales that may belong in avsnitt C',
-        `${where}, ${a.assetName}. Bonds and fixed-income funds go in avsnitt C and exchange-traded notes ` +
-          `may too, with other rules for losses. Counted in avsnitt A here.`,
+        `${where}, ${a.assetName}. Bonds go in avsnitt C, and foreign fixed-income funds and exchange-traded ` +
+          `notes in either, with other rules for losses. Counted in avsnitt A here.`,
       );
     }
     if (a.subtype === 'RETURN_OF_CAPITAL' || a.subtype === 'NOTIONAL_DISTRIBUTION') {
@@ -387,17 +398,47 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
           : `${where} is not counted at all. Check how it is taxed.`,
       );
     }
-    if (a.subtype === 'INTEREST_CHARGE') {
-      warn('Interest paid, not deducted here', `${where}. It may be deductible as an interest expense.`);
-    }
   }
-  if (conversions.some(isDepa)) {
+
+  // Ranteutgifter: on a loan against the securities in the account, whichever
+  // wrapper they are in.
+  const interestPaid = inYear.filter(
+    (a) => a.subtype === 'INTEREST_CHARGE' && ['DEPA', 'ISK'].includes(wrapperOf(a.accountId)),
+  );
+  for (const a of interestPaid) {
     warn(
-      'Currency conversions not declared here',
-      `Exchanging a foreign balance is a disposal of that currency, declared in K4 avsnitt C. This addon ` +
-        `does not calculate it. ${conversions.filter(isDepa).length} conversion(s) in ${year}.`,
+      'Interest paid, deducted in full',
+      `${a.accountName}: ${amountOf(a) || feeOf(a)} ${a.currency} on ${day(a.date)}. That takes a loan with ` +
+        `approved security. Without it, half is deductible for 2025 and nothing from 2026.`,
     );
   }
+
+  // --- Foreign cash in a depa (K4 avsnitt C) ------------------------------
+  // ponytail: depa accounts only. Euros parked on a crypto exchange are a claim
+  // too; include CRYPTO here if imports ever keep a balance there.
+
+  /** In SEK. What was paid for the money, or received for it, when the other side of a conversion says. */
+  const cashSek = (a: Activity): number => {
+    const other = converted.get(a);
+    if (!other) return toSek(a, valueOf(a) || feeOf(a));
+    if (other.currency === data.baseCurrency) return amountOf(other);
+    return toSek(directionOf(a) === 'IN' || a.activityType === 'DEPOSIT' ? a : other);
+  };
+  const cashMoves: CashMove[] = activities
+    .filter((a) => isDepa(a) && a.currency !== data.baseCurrency && cashSign(a) !== 0)
+    .map((a) => {
+      const pence = a.currency === 'GBp' || a.currency === 'GBX';
+      return {
+        date: day(a.date),
+        account: a.accountName,
+        accountId: a.accountId,
+        currency: pence ? 'GBP' : a.currency,
+        amount: (cashSign(a) * (valueOf(a) || feeOf(a))) / (pence ? 100 : 1),
+        sek: cashSek(a),
+      };
+    });
+  const currency = currencyDisposals(cashMoves, year);
+  warnings.push(...currency.warnings);
 
   // --- Crypto (K4 avsnitt D) ------------------------------------------
   // Its own average-cost pool, kept apart from the depa one: a coin and a
@@ -524,8 +565,11 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
     iskWithholdingSek: withheldSek('ISK'),
     depaWithholdingSek: withheldSek('DEPA'),
     depaFeesSek: inYear
-      .filter((a) => isDepa(a) && a.activityType === 'FEE')
+      .filter((a) => isDepa(a) && a.activityType === 'FEE' && a.subtype !== 'INTEREST_CHARGE')
       .reduce((sum, a) => sum + toSek(a, valueOf(a) || feeOf(a)), 0),
+    interestPaidSek: interestPaid.reduce((sum, a) => sum + toSek(a, valueOf(a) || feeOf(a)), 0),
+    sectionCSymbols,
+    currencyRows: currency.rows,
     fundHoldings,
     incomeRows,
     cryptoEvents: crypto.events,

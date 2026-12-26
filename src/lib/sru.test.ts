@@ -164,6 +164,16 @@ describe('buildBlanketterSru', () => {
     expect(sru).toContain('#UPPGIFT 3504 300');
   });
 
+  it('writes avsnitt C between them, seven rows to a blankett', () => {
+    const currencies = Array.from({ length: 8 }, (_, i) => row(`C${i}`, undefined, 0, 25));
+    const sru = buildBlanketterSru([], filer, 2026, now, [], currencies);
+    const [first, second] = sru.split('#BLANKETT ').slice(1);
+    expect(first).toContain('#UPPGIFT 3310 10\r\n#UPPGIFT 3311 C0\r\n#UPPGIFT 3312 1000\r\n#UPPGIFT 3313 1025');
+    expect(first).toContain('#UPPGIFT 3375 25');
+    expect(first).toContain('#UPPGIFT 3400 7000\r\n#UPPGIFT 3401 7175\r\n#UPPGIFT 3403 0\r\n#UPPGIFT 3404 175');
+    expect(second).toContain('#UPPGIFT 3311 C7');
+  });
+
   it('fits only seven avsnitt D rows on a blankett, against nine for A', () => {
     const cryptoRows = Array.from({ length: 8 }, (_, i) => row(`C${i}`, undefined, 10, 0));
     const sru = buildBlanketterSru([], filer, 2026, now, cryptoRows);

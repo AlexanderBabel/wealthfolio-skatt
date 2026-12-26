@@ -36,11 +36,17 @@ compare the year again.**
   nothing in it.
 
 ### Added
+- **K4 avsnitt C**, on the Depå tab and in the SRU export: gains and losses on foreign cash in a
+  depå, by the method in Skatteverket's own examples, and sales of Swedish bonds and räntefonder,
+  whose losses count in full.
+- **Interest paid** is deducted, with a warning about the security the loan needs from 2025.
+- Coins that pay the network fee of a wallet move are booked as sold.
 - The rate for 2027: 3.88 %, from statslåneräntan on 30 November 2026.
 - Tax withheld on dividends, on its own line.
 - Warnings for what the addon has to assume or cannot calculate: missing and old rates and prices,
-  transfers without a market value, prices from before a split, fund switches, avsnitt C
-  securities, currency gains, return of capital, interest paid and network fees.
+  transfers without a market value, prices from before a split, fund switches, securities
+  that may belong in avsnitt C, currency balances that do not add up, return of capital, interest
+  paid and network fees.
 
 ### Changed
 - **Needs Wealthfolio 3.13.0 or newer.** Built with the 3.14.1 SDK and the interface library that

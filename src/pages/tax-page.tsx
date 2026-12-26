@@ -218,7 +218,7 @@ export function TaxPage({ ctx }: { ctx: AddonContext }) {
               <Stat
                 label="Capital surplus"
                 value={formatAmount(view.result.kapitalOverskott, currency)}
-                hint="ISK + fund schablonintäkt, depå result, dividends, interest"
+                hint="ISK + fund schablonintäkt, depå, currency and crypto results, dividends, interest"
               />
             </div>
             )}
