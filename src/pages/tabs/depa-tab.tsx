@@ -59,8 +59,9 @@ export function DepaTab({
     ['Gains', depa.gains],
     ['Losses', -depa.losses],
     ['Net', depa.netResult, depa.netResult < 0 ? 'counted at 70 %' : undefined],
-    ['Dividends', depa.dividends, 'as imported — net of withholding tax'],
+    ['Dividends', depa.dividends, 'before withholding tax, where the import kept it'],
     ['Interest', depa.interest],
+    ['Tax withheld', depa.withholding, 'not deducted — may be credited as avräkning'],
     ['Fees', depa.fees, 'not deductible — förvaltningsutgifter'],
     ['Fund schablonintäkt', depa.fundSchablonintakt, 'see the table below'],
     ['Total capital income', totalCapitalIncome],
@@ -192,9 +193,9 @@ export function DepaTab({
         count={depa.incomeRows.length > 0 ? `${depa.incomeRows.length} payment(s)` : undefined}
         description={
           <>
-            Capital income in its own right, taxed at 30 % whatever the disposals did. Amounts are
-            as imported — if your broker books dividends net of withholding tax, that is what is
-            shown here, and INK1 7.2 wants the gross figure.
+            Capital income in its own right, taxed at 30 % whatever the disposals did. Amounts
+            are before withholding tax, which is what ruta 7.2 wants — as long as the import kept
+            the tax. If your broker&apos;s import only has the net payment, add the tax by hand.
           </>
         }
       >

@@ -4,6 +4,7 @@ import {
   buildInfoSru,
   isValidPersonnummer,
   normalizePersonnummer,
+  toLatin1,
   validateFiler,
   type FilerInfo,
 } from './sru';
@@ -54,6 +55,11 @@ describe('validateFiler', () => {
 });
 
 describe('buildInfoSru', () => {
+  it('writes the postnummer as digits only', () => {
+    expect(buildInfoSru({ ...filer, postnr: '123 45' })).toContain('#POSTNR 12345\r\n');
+    expect(validateFiler({ ...filer, postnr: 'abc' })).toHaveLength(1);
+  });
+
   it('writes the MEDIELEV block Skatteverket expects', () => {
     const info = buildInfoSru(filer);
     const lines = info.trim().split('\r\n');
@@ -181,11 +187,50 @@ describe('buildBlanketterSru', () => {
     expect(blanketts[1]).not.toContain('#UPPGIFT 3500'); // nor are its totals
   });
 
-  it('produces one empty-but-valid blankett when there are no rows', () => {
-    const sru = buildBlanketterSru([], filer, 2026, now);
-    expect(sru).toContain('#BLANKETT K4-2026P4');
-    expect(sru).not.toContain('#UPPGIFT 3300');
-    expect(sru).toContain('#UPPGIFT 7014 1');
+  it('writes no blankett when there is nothing to file', () => {
+    // SKV 269: a blankett without any uppgift must not be delivered.
+    expect(buildBlanketterSru([], filer, 2026, now)).toBe('#FIL_SLUT\r\n');
+  });
+
+  describe('antal', () => {
+    const antal = (code: number, year: number, quantity: number, section: 'A' | 'D') => {
+      const rows = [{ ...row('AAA', undefined, 10, 0), quantity }];
+      const sru = buildBlanketterSru(section === 'A' ? rows : [], filer, year, now, section === 'D' ? rows : []);
+      return sru.split('\r\n').find((l) => l.startsWith(`#UPPGIFT ${code} `));
+    };
+
+    it('is a whole number for shares, the only thing the field takes', () => {
+      expect(antal(3100, 2025, 12.4, 'A')).toBe('#UPPGIFT 3100 12');
+      expect(antal(3100, 2025, 12.5, 'A')).toBe('#UPPGIFT 3100 13');
+    });
+
+    it('is left out when it would round to nothing', () => {
+      expect(antal(3100, 2025, 0.2, 'A')).toBeUndefined();
+      expect(antal(3410, 2024, 0.2, 'D')).toBeUndefined();
+    });
+
+    it('takes eight decimals in avsnitt D from tax year 2025, and none before', () => {
+      // Skatteverket's K4 table: Numeriskt_B through 2024P4, Decimal12_8 from 2025P4.
+      expect(antal(3410, 2025, 0.123456789, 'D')).toBe('#UPPGIFT 3410 0.12345679');
+      expect(antal(3410, 2025, 0.0000001, 'D')).toBe('#UPPGIFT 3410 0.0000001');
+      expect(antal(3410, 2025, 0.1 + 0.2, 'D')).toBe('#UPPGIFT 3410 0.3');
+      expect(antal(3410, 2024, 1.6, 'D')).toBe('#UPPGIFT 3410 2');
+    });
+  });
+
+  it('keeps characters that would break the file out of the text', () => {
+    const sru = buildBlanketterSru([row('A#A', 'One\r\n#BLANKETTSLUT', 10, 0)], filer, 2026, now);
+    expect(sru).toContain('#UPPGIFT 3101 A A - One BLANKETTSLUT\r\n');
+    expect(sru.match(/#BLANKETTSLUT/g)).toHaveLength(1);
   });
 });
 
+describe('toLatin1', () => {
+  it('writes one ISO 8859-1 byte per character', () => {
+    expect([...toLatin1('ÅäÖé')]).toEqual([0xc5, 0xe4, 0xd6, 0xe9]);
+  });
+
+  it('falls back to the plain letter, then to a question mark', () => {
+    expect(new TextDecoder('latin1').decode(toLatin1('Škoda – 株'))).toBe('Skoda - ?');
+  });
+});

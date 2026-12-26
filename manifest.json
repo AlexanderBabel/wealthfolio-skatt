@@ -95,7 +95,7 @@
           "isDetected": false
         }
       ],
-      "purpose": "Read the daily exchange-rate history so a trade is converted at the rate on its own date, and each depå holding's own price history for the fund schablonintäkt."
+      "purpose": "Read the daily exchange-rate history so a trade is converted at the rate on its own date, and price history for the fund schablonintäkt and for securities moved into an ISK, which are taxed at market value."
     },
     {
       "category": "assets",
@@ -128,7 +128,7 @@
           "isDetected": false
         }
       ],
-      "purpose": "Save the K4 avsnitt A export as a CSV file where you choose."
+      "purpose": "Save the K4 exports (CSV, INFO.SRU and BLANKETTER.SRU) where you choose."
     }
   ],
   "keywords": [

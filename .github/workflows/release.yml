@@ -36,6 +36,9 @@ jobs:
             exit 1
           }
 
+      - name: Lint
+        run: pnpm lint
+
       - name: Type-check
         run: pnpm type-check
 

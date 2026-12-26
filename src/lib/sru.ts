@@ -2,9 +2,9 @@
  * BLANKETTER.SRU / INFO.SRU for K4 avsnitt A - the file pair Skatteverket's
  * e-service accepts as an upload alongside Inkomstdeklaration 1.
  *
- * Field codes are Skatteverket's own K4 faltnamnstabell (Bilaga 1 to SKV269,
- * "K4_<year>P4.DOCX"), cross-checked against ebtcap/K4SRU, a maintained
- * open-source K4 SRU generator. Two sections are modelled:
+ * Field codes and types are from Skatteverket's own K4 faltnamnstabell, read for
+ * 2014P4, 2020P4 and 2023P4-2026P4 in the zips under "Teknisk information om
+ * filoverforing". Two sections are modelled:
  *
  *   A  marknadsnoterade delagarratter - listed shares, ETFs included.
  *      Nine rows per blankett, totals to ruta 54 / 81.
@@ -15,6 +15,7 @@
  * Avsnitt B and C are still left out rather than guessed at.
  */
 
+import { plainNumber } from './csv';
 import type { K4Summary } from './swedish-tax';
 
 /**
@@ -40,7 +41,34 @@ const SECTIONS = {
 /** Str_80 in Skatteverket's field table - beteckning is truncated to fit. */
 const BETECKNING_MAX_LENGTH = 80;
 
+/**
+ * From tax year 2025 the Antal field in avsnitt D takes decimals (Decimal12_8).
+ * Before that, and in avsnitt A still, it is a whole number (Numeriskt_B).
+ */
+const DECIMAL_ANTAL_D_FROM = 2025;
+
 const CRLF = '\r\n';
+
+/** `#` starts a post and a line break ends one, so neither can be inside a value. */
+const text = (value: string) => value.replace(/[#\s]+/g, ' ').trim();
+
+/** The files are ISO 8859-1. What it cannot write loses its accent, or becomes a question mark. */
+export function toLatin1(content: string): Uint8Array {
+  const plain = content
+    .replace(/[\u2010-\u2015]/g, '-')
+    .replace(/[\u0100-\u{10ffff}]/gu, (c) => {
+      const base = c.normalize('NFKD').replace(/[\u0100-\u{10ffff}]/gu, '');
+      return base || '?';
+    });
+  return Uint8Array.from(plain, (c) => c.charCodeAt(0));
+}
+
+/** The Antal value, or null when it has to be left out: the field is optional, and 0 sold is wrong. */
+export function antalFor(section: keyof typeof SECTIONS, year: number, quantity: number): string | null {
+  const decimals = section === 'D' && year >= DECIMAL_ANTAL_D_FROM;
+  const value = plainNumber(decimals ? quantity : Math.round(quantity));
+  return value === '0' ? null : value;
+}
 
 export interface FilerInfo {
   /** 12 digits, no dashes - use normalizePersonnummer() first. */
@@ -62,7 +90,7 @@ export function validateFiler(filer: FilerInfo): string[] {
   if (!filer.name.trim()) {
     errors.push('Name is required.');
   }
-  if (!filer.postnr.trim()) {
+  if (!/\d/.test(filer.postnr)) {
     errors.push('Postnummer is required.');
   }
   if (!filer.postort.trim()) {
@@ -80,9 +108,9 @@ export function buildInfoSru(filer: FilerInfo): string {
       '#DATABESKRIVNING_SLUT',
       '#MEDIELEV_START',
       `#ORGNR ${filer.personnummer}`,
-      `#NAMN ${filer.name}`,
-      `#POSTNR ${filer.postnr}`,
-      `#POSTORT ${filer.postort}`,
+      `#NAMN ${text(filer.name)}`,
+      `#POSTNR ${filer.postnr.replace(/\D/g, '')}`,
+      `#POSTORT ${text(filer.postort)}`,
       '#MEDIELEV_SLUT',
     ].join(CRLF) + CRLF
   );
@@ -98,7 +126,6 @@ function stamp(date: Date): string {
 }
 
 const paginate = <T>(items: T[], perPage: number): T[][] => {
-  if (items.length === 0) return [[]];
   const pages: T[][] = [];
   for (let i = 0; i < items.length; i += perPage) pages.push(items.slice(i, i + perPage));
   return pages;
@@ -116,17 +143,18 @@ const sumK4 = (rows: K4Summary[]) =>
   );
 
 /** The six #UPPGIFT lines of one row, plus the section totals for the page. */
-function sectionLines(section: keyof typeof SECTIONS, page: K4Summary[]): string[] {
+function sectionLines(section: keyof typeof SECTIONS, year: number, page: K4Summary[] = []): string[] {
   const { first, sum } = SECTIONS[section];
   const lines: string[] = [];
 
   page.forEach((row, i) => {
     const code = first + i * 10;
-    const beteckning = (row.name ? `${row.symbol} - ${row.name}` : row.symbol).slice(
+    const beteckning = text(row.name ? `${row.symbol} - ${row.name}` : row.symbol).slice(
       0,
       BETECKNING_MAX_LENGTH,
     );
-    lines.push(`#UPPGIFT ${code} ${row.quantity}`);
+    const antal = antalFor(section, year, row.quantity);
+    if (antal !== null) lines.push(`#UPPGIFT ${code} ${antal}`);
     lines.push(`#UPPGIFT ${code + 1} ${beteckning}`);
     lines.push(`#UPPGIFT ${code + 2} ${row.forsaljningspris}`);
     lines.push(`#UPPGIFT ${code + 3} ${row.omkostnadsbelopp}`);
@@ -164,9 +192,9 @@ export function buildBlanketterSru(
   for (let pageIndex = 0; pageIndex < pageCount; pageIndex++) {
     lines.push(`#BLANKETT K4-${year}${K4_BLANKETT_SUFFIX}`);
     lines.push(`#IDENTITET ${identitet}`);
-    lines.push(`#NAMN ${filer.name}`);
-    lines.push(...sectionLines('A', pagesA[pageIndex] ?? []));
-    lines.push(...sectionLines('D', pagesD[pageIndex] ?? []));
+    lines.push(`#NAMN ${text(filer.name)}`);
+    lines.push(...sectionLines('A', year, pagesA[pageIndex]));
+    lines.push(...sectionLines('D', year, pagesD[pageIndex]));
     lines.push(`#UPPGIFT 7014 ${pageIndex + 1}`);
     lines.push('#BLANKETTSLUT');
   }

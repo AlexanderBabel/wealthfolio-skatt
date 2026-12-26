@@ -23,10 +23,12 @@ import {
 import { Landmark } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import {
+  antalFor,
   buildBlanketterSru,
   buildInfoSru,
   isValidPersonnummer,
   normalizePersonnummer,
+  toLatin1,
   validateFiler,
   type FilerInfo,
 } from '../lib/sru';
@@ -62,7 +64,12 @@ export function SruExportDialog({
 
   const year = result.year;
   const k4Summary = summarizeK4(result.depa.rows);
-  const cryptoRows = detail ? detailK4(result.crypto.rows) : summarizeK4(result.crypto.rows);
+  const cryptoRows = detail
+    ? detailK4(result.crypto.rows)
+    : summarizeK4(result.crypto.rows, { separateLosses: true });
+  const roundedAntal =
+    k4Summary.some((r) => Number(antalFor('A', year, r.quantity)) !== r.quantity) ||
+    cryptoRows.some((r) => Math.abs(Number(antalFor('D', year, r.quantity)) - r.quantity) > 1e-8);
   const nothingToFile = k4Summary.length === 0 && cryptoRows.length === 0;
 
   const { data: saved } = useQuery({
@@ -81,7 +88,7 @@ export function SruExportDialog({
   const saveInfo = useMutation({
     mutationFn: async (next: FilerInfo) => {
       await saveFilerInfo(ctx, next);
-      await ctx.api.files.openSaveDialog(buildInfoSru(next), 'INFO.SRU');
+      await ctx.api.files.openSaveDialog(toLatin1(buildInfoSru(next)), 'INFO.SRU');
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['skatt', 'filer'] });
@@ -99,7 +106,7 @@ export function SruExportDialog({
       // The exact name BLANKETTER.SRU matters - Skatteverket's service
       // rejects a renamed duplicate such as "blanketter (1).sru".
       await ctx.api.files.openSaveDialog(
-        buildBlanketterSru(k4Summary, next, year, new Date(), cryptoRows),
+        toLatin1(buildBlanketterSru(k4Summary, next, year, new Date(), cryptoRows)),
         'BLANKETTER.SRU',
       );
     },
@@ -155,6 +162,18 @@ export function SruExportDialog({
                 Empty — mark your exchange accounts <strong>Crypto</strong> if that is wrong.
               </p>
             ) : null}
+            {roundedAntal ? (
+              <p className="pt-0.5 text-xs text-muted-foreground">
+                Skatteverket&apos;s file only takes whole numbers for some quantities. Those are
+                rounded, or left out below one half. The amounts are not affected.
+              </p>
+            ) : null}
+            {k4Summary.length > 0 ? (
+              <p className="pt-0.5 text-xs text-muted-foreground">
+                Fund sales already filled in on your return must not be in K4 too, or they are
+                taxed twice. Remove those rows before you upload.
+              </p>
+            ) : null}
             {nothingToFile ? (
               <p className="pt-0.5 text-xs text-destructive">
                 Nothing to report this year; the K4 would be blank.
@@ -179,7 +198,8 @@ export function SruExportDialog({
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                Skatteverket asks for one row per disposal. Per coin is the compact form.
+                Skatteverket accepts both. Per coin, gains and losses get a row each, because they
+                do not offset each other.
               </p>
             </div>
           ) : null}
@@ -243,14 +263,14 @@ export function SruExportDialog({
             className="w-full"
             variant="outline"
             onClick={() => withValidFiler((f) => saveInfo.mutate(f))}
-            disabled={saveInfo.isPending}
+            disabled={saveInfo.isPending || nothingToFile}
           >
             1. Save INFO.SRU
           </Button>
           <Button
             className="w-full"
             onClick={() => withValidFiler((f) => saveBlanketter.mutate(f))}
-            disabled={saveBlanketter.isPending}
+            disabled={saveBlanketter.isPending || nothingToFile}
           >
             2. Save BLANKETTER.SRU
           </Button>

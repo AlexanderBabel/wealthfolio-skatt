@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   check:
-    name: Type-check, test and build
+    name: Lint, type-check, test and build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -25,6 +25,9 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm lint
 
       - name: Type-check
         run: pnpm type-check

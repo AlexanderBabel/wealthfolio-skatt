@@ -43,6 +43,8 @@ export default defineConfig({
       fileName: () => 'addon.js',
       formats: ['es'],
     },
+    // The oldest engines Wealthfolio runs addons in.
+    target: ['chrome107', 'edge107', 'firefox104', 'safari16'],
     outDir: 'dist',
     minify: true,
     sourcemap: false,
