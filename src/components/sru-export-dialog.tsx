@@ -35,6 +35,8 @@ import { detailK4, summarizeK4, type TaxYearResult } from '../lib/swedish-tax';
 
 const EMPTY_FILER: FilerInfo = { personnummer: '', name: '', postnr: '', postort: '' };
 
+const DETAIL_LABELS = { detail: 'One row per disposal', summary: 'Gains and losses per coin' };
+
 /**
  * Collects the four identity fields INFO.SRU's MEDIELEV block requires - none
  * of them part of Wealthfolio's own data - and saves them for next time, then
@@ -122,11 +124,9 @@ export function SruExportDialog({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button variant="outline" size="sm">
-          <Landmark className="mr-2 h-4 w-4" />
-          Export to Skatteverket
-        </Button>
+      <DialogTrigger render={<Button variant="outline" size="sm" />}>
+        <Landmark className="mr-2 h-4 w-4" />
+        Export to Skatteverket
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
@@ -166,6 +166,7 @@ export function SruExportDialog({
             <div className="space-y-1">
               <Label htmlFor="sru-detail">Crypto rows in avsnitt D</Label>
               <Select
+                items={DETAIL_LABELS}
                 value={detail ? 'detail' : 'summary'}
                 onValueChange={(value) => onDetailChange(value === 'detail')}
               >
@@ -173,8 +174,8 @@ export function SruExportDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="detail">One row per disposal</SelectItem>
-                  <SelectItem value="summary">One row per coin</SelectItem>
+                  <SelectItem value="detail">{DETAIL_LABELS.detail}</SelectItem>
+                  <SelectItem value="summary">{DETAIL_LABELS.summary}</SelectItem>
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">

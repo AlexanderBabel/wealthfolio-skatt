@@ -86,7 +86,7 @@ export function TaxPage({ ctx }: { ctx: AddonContext }) {
             ) : null}
             <Select
               value={String(selectedYear)}
-              onValueChange={(value) => setYear(Number(value))}
+              onValueChange={(value) => value && setYear(Number(value))}
               disabled={!data}
             >
               <SelectTrigger className="w-32">

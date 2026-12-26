@@ -5,8 +5,8 @@
   "description": "Swedish capital income tax per calendar year for ISK, depå and crypto accounts",
   "author": "AlexanderBabel",
   "main": "dist/addon.js",
-  "sdkVersion": "3.6.2",
-  "minWealthfolioVersion": "3.6.2",
+  "sdkVersion": "3.14.1",
+  "minWealthfolioVersion": "3.13.0",
   "enabled": true,
   "contributes": {
     "routes": [
@@ -28,10 +28,10 @@
   },
   "hostDependencies": {
     "@tanstack/react-query": "^5.90.0",
-    "@wealthfolio/addon-sdk": "^3.6.2",
-    "@wealthfolio/ui": "^3.6.0",
+    "@wealthfolio/addon-sdk": "^3.13.0",
+    "@wealthfolio/ui": "^3.13.0",
     "date-fns": "^4.1.0",
-    "lucide-react": "^0.561.0",
+    "lucide-react": "^1.70.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "recharts": "^3.7.0"

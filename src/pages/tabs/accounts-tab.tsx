@@ -104,9 +104,10 @@ export function AccountsTab({
                 <TableCell className="text-muted-foreground">{account.currency}</TableCell>
                 <TableCell>
                   <Select
+                    items={WRAPPER_LABELS}
                     value={wrapperOf(current, account.id)}
                     onValueChange={(value) =>
-                      setDraft({ ...current, [account.id]: value as Wrapper })
+                      value && setDraft({ ...current, [account.id]: value })
                     }
                   >
                     <SelectTrigger>
