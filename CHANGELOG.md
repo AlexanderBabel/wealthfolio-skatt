@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+**Several figures were wrong in earlier versions, in the K4 export too. If you filed with them,
+compare the year again.**
+
+### Fixed
+- **Fees were counted twice.** Since Wealthfolio 3.8 the amount on a trade includes the fee, and the
+  addon added it again. Every gain on shares and crypto came out too low, and every loss too high,
+  by the fees. All tax years, both K4 sections.
+- **The ISK rate for 2025 was 3.06 %, and should be 2.96 %.** Statslåneräntan on 30 November 2024
+  was 1.96, not 2.06.
+- **Moves from a depå to an ISK** used the cost of the shares as the price. They are a sale at
+  market value, and that is also what the ISK counts as deposited.
+- **ISK deposits.** Splits, renames, linked currency conversions and cash from your own ISKs were
+  counted as deposits, and a real deposit on the day of a conversion was not.
+- **ISK quarter values** were read at the end of the day, so a deposit on that day counted twice.
+- **Crypto, one row per coin,** netted losses against gains, which avsnitt D does not allow. Gains and
+  losses now have a row each.
+- Cash moved between accounts could show up as a sale or a crypto reward.
+- A purchase and a sale on the same day could be read in the wrong order, and a split was applied
+  once for every account that recorded it.
+- Drafts, pending and voided activities were counted.
+- Reinvested dividends, staking rewards, conversions and interest paid in a coin were left out.
+- Dividends are counted before withholding tax when the import kept the tax.
+- A rename used the cost on the transfer row instead of the average cost.
+- Dates follow Stockholm, not the computer's time zone.
+- **SRU files** with fractions of a share, or of a coin before 2025, did not follow Skatteverket's
+  format. Neither did names with characters outside ISO 8859-1 or with a `#`, or an export with
+  nothing in it.
+
+### Added
+- The rate for 2027: 3.88 %, from statslåneräntan on 30 November 2026.
+- Tax withheld on dividends, on its own line.
+- Warnings for what the addon has to assume or cannot calculate: missing and old rates and prices,
+  transfers without a market value, prices from before a split, fund switches, avsnitt C
+  securities, currency gains, return of capital, interest paid and network fees.
+
+### Changed
+- **Needs Wealthfolio 3.13.0 or newer.** Built with the 3.14.1 SDK and the interface library that
+  Wealthfolio moved to.
+- CI runs a linter (oxlint).
+
 ## [1.2.1] - 2026-09-27
 
 ### Fixed

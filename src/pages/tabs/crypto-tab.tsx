@@ -190,7 +190,7 @@ export function CryptoTab({
             Coins that arrived without anything leaving to pay for them. Each is capital income at
             its value on the day it landed, and that same value becomes its omkostnadsbelopp — so
             it is not taxed a second time when you sell. Mined coins belong in inkomst av tjänst
-            instead, and a pure airdrop you did nothing for is normally untaxed on arrival with an
+            instead, and a pure airdrop you did nothing for may be untaxed on arrival with an
             omkostnadsbelopp of 0; adjust those by hand.
           </>
         }
