@@ -1,8 +1,19 @@
-import type { ActivityDetails } from '@wealthfolio/addon-sdk';
 import { useMemo } from 'react';
-import { amountOf, quantityOf } from '../lib/activities';
+import {
+  amountOf,
+  directionOf,
+  feeOf,
+  grossOf,
+  isCash,
+  isPaidInKind,
+  isPosted,
+  quantityOf,
+  taxOf,
+  valueOf,
+  type Activity,
+} from '../lib/activities';
 import { buildCryptoEvents } from '../lib/crypto-events';
-import { day, lastOnOrBefore, today } from '../lib/dates';
+import { day, dayBefore, daysBetween, lastOnOrBefore, today } from '../lib/dates';
 import {
   computeTaxYear,
   quantityBefore,
@@ -14,6 +25,7 @@ import {
   type Warning,
   type Wrapper,
 } from '../lib/swedish-tax';
+import { pairRenames, pairTransfers } from '../lib/transfers';
 import { FUND_NAME_PATTERN, valuationAt, type TaxData } from './use-tax-data';
 
 export interface TaxYearView {
@@ -27,6 +39,15 @@ export function useTaxYear(data: TaxData | undefined, year: number): TaxYearView
   return useMemo(() => (data ? computeTaxYearView(data, year) : { partial: false }), [data, year]);
 }
 
+/** A rate or price older than this is not the one from the day itself or the bank day before. */
+const STALE_DAYS = 10;
+/** How far apart the two sides of a conversion can be, counting the spread and a day's drift. */
+const CONVERSION_TOLERANCE = 0.03;
+/** Network fees take a sliver of a coin that moves between wallets. */
+const NETWORK_FEE_TOLERANCE = 0.02;
+/** Bonds, rate funds and exchange-traded notes: K4 avsnitt C, or not always avsnitt A. */
+const SECTION_C_PATTERN = /r[äa]ntef|obligation|\bbonds?\b|treasur|\bgilts?\b|money market|\bET[CN]\b|certifi[ck]at/i;
+
 /** The whole year, from the loaded portfolio. Pure, so it can be tested and timed without React. */
 export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
   const now = today();
@@ -35,9 +56,12 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
   const warn = (category: string, detail: string) => warnings.push({ category, detail });
 
   const wrapperOf = (accountId: string): Wrapper => data.wrappers[accountId] ?? 'IGNORE';
+  const activities: Activity[] = data.activities.filter(isPosted);
+  const inYear = activities.filter((a) => day(a.date).slice(0, 4) === String(year));
 
   /** The rate on `date`, or the closest earlier one the history holds. */
   const rateOn = (currency: string, date: string): number | undefined => {
+    if (currency === data.baseCurrency) return 1;
     // GBp / GBX is pence, a hundredth of the GBP the history is kept in.
     const pence = currency === 'GBp' || currency === 'GBX';
     const points = data.rates[pence ? 'GBP' : currency];
@@ -45,105 +69,168 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
 
     // Before the history starts, its first rate is the best there is.
     const found = lastOnOrBefore(points, date, (p) => p.date) ?? points[0];
+    if (Math.abs(daysBetween(found.date, date)) > STALE_DAYS) {
+      warn(
+        'Exchange rate from another date',
+        `${currency} on ${date} is converted at the rate from ${found.date}, the closest on record.`,
+      );
+    }
     return pence ? found.rate / 100 : found.rate;
   };
 
-  const toSek = (activity: ActivityDetails): number => {
-    const value = amountOf(activity);
-    if (activity.currency === data.baseCurrency) return value;
+  const toSek = (a: Activity, value = valueOf(a)): number => {
+    if (a.currency === data.baseCurrency || value === 0) return value;
 
-    const rate = rateOn(activity.currency, day(activity.date));
+    // The rate the broker converted at, when the import kept it. Skatteverket
+    // asks for that one first, and for the Riksbank's only without it.
+    const booked = Number(a.fxRate ?? 0);
+    if (a.accountCurrency === data.baseCurrency && booked > 0) return value * booked;
+
+    const rate = rateOn(a.currency, day(a.date));
     if (rate !== undefined) return value * rate;
 
     warn(
       'Missing exchange rate',
-      `No ${activity.currency} to ${data.baseCurrency} history. Those amounts are counted unconverted.`,
+      `No ${a.currency} to ${data.baseCurrency} history. Those amounts are counted unconverted.`,
     );
     return value;
   };
 
-  const inYear = data.activities.filter((a) => day(a.date).slice(0, 4) === String(year));
+  const pairs = pairTransfers(activities, (a) =>
+    wrapperOf(a.accountId) === 'CRYPTO' ? NETWORK_FEE_TOLERANCE : 0,
+  );
+  pairRenames(
+    activities.filter((a) => wrapperOf(a.accountId) !== 'CRYPTO'),
+    pairs,
+  );
 
-  // A currency conversion inside one account is booked as a withdrawal in one
-  // currency and a deposit in another on the same day. That is not an
-  // insattning, so those deposits are dropped before the ISK underlag is built.
-  const conversionLegs = new Set<string>();
-  const sameDay = new Map<string, ActivityDetails[]>();
-  for (const a of inYear) {
-    const key = `${a.accountId}|${day(a.date)}`;
-    sameDay.set(key, [...(sameDay.get(key) ?? []), a]);
+  /** Dates on which the share count of a security changed for the same money. */
+  const splitDates = new Map<string, string[]>();
+  for (const a of activities) {
+    const other = pairs.get(a);
+    const reissued =
+      directionOf(a) === 'IN' &&
+      other?.accountId === a.accountId &&
+      other.assetSymbol === a.assetSymbol &&
+      quantityOf(other) !== quantityOf(a);
+    if (isCash(a) || (a.activityType !== 'SPLIT' && !reissued)) continue;
+    splitDates.set(a.assetSymbol, [...(splitDates.get(a.assetSymbol) ?? []), day(a.date)]);
   }
-  for (const group of sameDay.values()) {
-    const withdrawalCurrencies = new Set(
-      group.filter((a) => a.activityType === 'WITHDRAWAL').map((a) => a.currency),
+
+  /** The close on `date`, or the last one before it, in SEK. */
+  const priceOn = (symbol: string, date: string): number | undefined => {
+    const info = data.assets[symbol];
+    const quote = info && lastOnOrBefore(info.quotes, date, (q) => q.date);
+    if (!quote) return undefined;
+    if (daysBetween(quote.date, date) > STALE_DAYS) {
+      warn('Price from another date', `${symbol} on ${date} is valued at the close on ${quote.date}.`);
+    }
+    // Some providers restate old prices after a split and some do not, and a
+    // quote does not say which.
+    if (splitDates.get(symbol)?.some((d) => d > date)) {
+      warn(
+        'Prices from before a split',
+        `${symbol} on ${date}: if your price source restates old prices after a split, this value is ` +
+          `too low by the split ratio. Check it against your broker.`,
+      );
+    }
+    const rate = rateOn(info.currency, quote.date);
+    if (rate === undefined) {
+      warn('Missing exchange rate', `No ${info.currency} to ${data.baseCurrency} history to price ${symbol}.`);
+      return undefined;
+    }
+    return quote.close * rate;
+  };
+
+  /**
+   * What transferred securities are worth on the day they are entered in the
+   * receiving account. The row itself only says what they cost.
+   */
+  const marketValue = (a: Activity): number => {
+    const price = priceOn(a.assetSymbol, day(a.date));
+    if (price !== undefined) return price * quantityOf(a);
+    const cost = toSek(a);
+    warn(
+      'Transfers valued at cost, not at market value',
+      `${a.accountName}: ${quantityOf(a)} ${a.assetSymbol} on ${day(a.date)} has no price on record, so the ` +
+        `${Math.round(cost)} ${data.baseCurrency} on the row is used. Look up the market value that day.`,
     );
-    for (const a of group) {
-      if (a.activityType !== 'DEPOSIT') continue;
-      if ([...withdrawalCurrencies].some((c) => c !== a.currency)) {
-        conversionLegs.add(a.id);
+    return cost;
+  };
+
+  // --- ISK -------------------------------------------------------------
+
+  /** Money that came in from one of your own ISKs or by converting money already there. */
+  const notDeposited = new Set<Activity>();
+  const cashByDay = new Map<string, Activity[]>();
+  for (const a of activities) {
+    const isMoney = a.activityType === 'DEPOSIT' || a.activityType === 'WITHDRAWAL' || (directionOf(a) && isCash(a));
+    if (!isMoney) continue;
+    const key = `${a.accountId}|${day(a.date)}`;
+    cashByDay.set(key, [...(cashByDay.get(key) ?? []), a]);
+  }
+  const cashByAccountDay = (a: Activity) => cashByDay.get(`${a.accountId}|${day(a.date)}`) ?? [];
+
+  const conversions: Activity[] = [];
+  for (const [key, group] of cashByDay) {
+    if (key.slice(-10, -6) !== String(year)) continue;
+    const isIn = (a: Activity) => a.activityType === 'DEPOSIT' || directionOf(a) === 'IN';
+    const outs = group.filter((a) => !isIn(a));
+    for (const into of group.filter(isIn)) {
+      const linked = pairs.get(into);
+      if (linked && linked.accountId !== into.accountId) continue;
+      // Unlinked, a conversion is money out in one currency and about as much
+      // back in another, the same day. The amounts have to agree: a real
+      // deposit can land on the day of a conversion.
+      const out =
+        linked ??
+        outs.find((o) => {
+          if (o.currency === into.currency || pairs.has(o) || notDeposited.has(o)) return false;
+          const [gone, came] = [toSek(o), toSek(into)];
+          return Math.abs(gone - came) <= CONVERSION_TOLERANCE * Math.max(gone, came);
+        });
+      if (!out) continue;
+      notDeposited.add(into).add(out);
+      conversions.push(into);
+      if (!linked && wrapperOf(into.accountId) === 'ISK') {
         warn(
           'Deposits read as currency conversions',
-          `${a.accountName}: ${a.currency} deposit on ${day(a.date)}, paired with a withdrawal ` +
-            `in another currency the same day.`,
+          `${into.accountName}: ${into.currency} deposit on ${day(into.date)}, matching a withdrawal ` +
+            `in ${out.currency} the same day.`,
         );
       }
     }
   }
 
-  const DAYS = 24 * 60 * 60 * 1000;
-  const dayMs = (a: ActivityDetails) => new Date(`${day(a.date)}T00:00:00Z`).getTime();
+  const iskWithdrawals = inYear.filter(
+    (a) => a.activityType === 'WITHDRAWAL' && wrapperOf(a.accountId) === 'ISK' && !notDeposited.has(a),
+  );
 
-  // Only a transfer of the same security can be the other leg, so matching
-  // looks there instead of scanning every activity once per transfer.
-  const transfersBySymbol = new Map<string, ActivityDetails[]>();
-  for (const a of data.activities) {
-    if (a.activityType !== 'TRANSFER_IN' && a.activityType !== 'TRANSFER_OUT') continue;
-    const list = transfersBySymbol.get(a.assetSymbol);
-    if (list) list.push(a);
-    else transfersBySymbol.set(a.assetSymbol, [a]);
-  }
-
-  /**
-   * The other half of a securities transfer, in one of the user's own
-   * accounts. Settlement puts the two legs a few days apart, so the match is
-   * on security and quantity within a window rather than on an exact date.
-   */
-  const counterpart = (activity: ActivityDetails): ActivityDetails | undefined => {
-    const opposite = activity.activityType === 'TRANSFER_IN' ? 'TRANSFER_OUT' : 'TRANSFER_IN';
-    const when = dayMs(activity);
-    return transfersBySymbol.get(activity.assetSymbol)?.find(
-      (other) =>
-        other.id !== activity.id &&
-        other.activityType === opposite &&
-        other.accountId !== activity.accountId &&
-        other.assetSymbol === activity.assetSymbol &&
-        Math.abs(quantityOf(other) - quantityOf(activity)) < 1e-9 &&
-        Math.abs(dayMs(other) - when) <= 7 * DAYS,
-    );
-  };
-
-  const landsIn = (activity: ActivityDetails): Wrapper | undefined => {
-    const other = counterpart(activity);
-    return other ? wrapperOf(other.accountId) : undefined;
-  };
-
-  /**
-   * A share split or a broker re-booking arrives as a transfer out and a
-   * transfer in of the same security in the same account: 0.044 shares leave
-   * at 1766 and 0.886 arrive at 88. Nothing was disposed of - the cost basis
-   * carries over and only the share count changes.
-   */
-  const rebookedWith = (activity: ActivityDetails): ActivityDetails | undefined => {
-    const opposite = activity.activityType === 'TRANSFER_IN' ? 'TRANSFER_OUT' : 'TRANSFER_IN';
-    const when = dayMs(activity);
-    return transfersBySymbol.get(activity.assetSymbol)?.find(
-      (other) =>
-        other.id !== activity.id &&
-        other.activityType === opposite &&
-        other.accountId === activity.accountId &&
-        other.assetSymbol === activity.assetSymbol &&
-        Math.abs(dayMs(other) - when) <= 5 * DAYS,
-    );
+  /** Insattning, 42 kap. 37 and 39 SS IL: what came in from outside your own ISKs. */
+  const depositedSek = (a: Activity): number => {
+    if (notDeposited.has(a)) return 0;
+    if (a.activityType === 'DEPOSIT') {
+      const twin = iskWithdrawals.find(
+        (w) =>
+          w.accountId !== a.accountId &&
+          w.currency === a.currency &&
+          amountOf(w) === amountOf(a) &&
+          Math.abs(daysBetween(day(w.date), day(a.date))) <= 7,
+      );
+      if (twin) {
+        warn(
+          'Deposits that may come from your own ISK',
+          `${a.accountName}: ${amountOf(a)} ${a.currency} on ${day(a.date)} matches a withdrawal from ` +
+            `${twin.accountName}. It is counted as an insattning; link the two as a transfer in ` +
+            `Wealthfolio if it was a move between your own ISKs.`,
+        );
+      }
+      return toSek(a);
+    }
+    if (a.activityType !== 'TRANSFER_IN') return 0;
+    const other = pairs.get(a);
+    if (other && (other.accountId === a.accountId || wrapperOf(other.accountId) === 'ISK')) return 0;
+    return isCash(a) ? toSek(a) : marketValue(a);
   };
 
   const isk: IskAccount[] = data.accounts
@@ -151,7 +238,7 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
     .map((account) => {
       const series = data.series[account.id];
       const projectedQuarters: number[] = [];
-      const firstActivity = data.activities
+      const firstActivity = activities
         .filter((a) => a.accountId === account.id)
         .reduce<string | null>((min, a) => (!min || day(a.date) < min ? day(a.date) : min), null);
 
@@ -163,130 +250,161 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
           projectedQuarters.push(index);
           return series?.points.at(-1)?.totalValueBase ?? null;
         }
-        const point = valuationAt(series, date);
+        // "Vid ingangen av varje kvartal" is before anything happens that day,
+        // and a valuation is taken at its end - so the day before is the one.
+        const point = valuationAt(series, dayBefore(date));
         if (point) return point.totalValueBase;
         // No valuation, and nothing had happened in the account yet: it was
         // genuinely empty rather than merely unrecorded.
-        return firstActivity && firstActivity > date ? 0 : null;
+        return firstActivity && firstActivity >= date ? 0 : null;
       });
-
-      const deposits = inYear
-        .filter((a) => a.accountId === account.id)
-        .filter((a) => {
-          if (a.activityType === 'DEPOSIT') return !conversionLegs.has(a.id);
-          // Moving securities between two of your own ISKs is not an
-          // insattning - only a transfer in from elsewhere is.
-          if (a.activityType === 'TRANSFER_IN') return landsIn(a) !== 'ISK';
-          return false;
-        })
-        .reduce((sum, a) => sum + toSek(a), 0);
 
       return {
         accountId: account.id,
         name: account.name,
         quarterValues,
         projectedQuarters,
-        deposits,
+        deposits: inYear
+          .filter((a) => a.accountId === account.id)
+          .reduce((sum, a) => sum + depositedSek(a), 0),
       };
     });
 
-  const depaIds = new Set(data.accounts.filter((a) => wrapperOf(a.id) === 'DEPA').map((a) => a.id));
+  // --- Depa (K4 avsnitt A) ----------------------------------------------
+
+  const isDepa = (a: Activity) => wrapperOf(a.accountId) === 'DEPA';
   const events: SecurityEvent[] = [];
   const symbolNames = new Map<string, string>();
 
-  for (const a of data.activities) {
-    if (!depaIds.has(a.accountId)) continue;
+  for (const a of activities) {
+    if (!isDepa(a) || isCash(a)) continue;
     if (a.assetName && !symbolNames.has(a.assetSymbol)) symbolNames.set(a.assetSymbol, a.assetName);
+    const date = day(a.date);
+    const quantity = quantityOf(a);
     const base = {
-      date: day(a.date),
+      date,
+      at: Date.parse(a.date),
       symbol: a.assetSymbol,
       name: a.assetName,
       account: a.accountName,
+      accountId: a.accountId,
     };
-    const fee = Number(a.fee ?? 0) || 0;
-    const feeSek = fee ? toSek({ ...a, amount: String(fee) }) : 0;
 
-    switch (a.activityType) {
-      case 'BUY':
-        events.push({ ...base, kind: 'ACQUIRE', quantity: quantityOf(a), amountSek: toSek(a) + feeSek });
-        break;
-      case 'SELL':
-        events.push({ ...base, kind: 'DISPOSE', quantity: quantityOf(a), amountSek: toSek(a) - feeSek });
-        break;
-      case 'TRANSFER_IN': {
-        const rebooked = rebookedWith(a);
-        if (rebooked) {
+    if (a.activityType === 'BUY') {
+      events.push({ ...base, kind: 'ACQUIRE', quantity, amountSek: toSek(a) });
+    } else if (a.activityType === 'SELL') {
+      events.push({ ...base, kind: 'DISPOSE', quantity, amountSek: toSek(a) });
+    } else if (a.activityType === 'DIVIDEND' && isPaidInKind(a)) {
+      events.push({ ...base, kind: 'ACQUIRE', quantity, amountSek: toSek(a, grossOf(a)) });
+    } else if (a.activityType === 'SPLIT') {
+      // The ratio rides in on `amount`: 4 for a 4:1 split, 1/12 for a
+      // 1:12 reverse split.
+      const ratio = amountOf(a);
+      if (ratio > 0) {
+        events.push({ ...base, kind: 'SPLIT', quantity: ratio, amountSek: 0 });
+      } else {
+        warn(
+          'Splits without a ratio',
+          `${a.accountName}: ${a.assetSymbol} split on ${date} carries no ratio, so the ` +
+            `cost basis per share is left as it was.`,
+        );
+      }
+    } else if (directionOf(a)) {
+      const other = pairs.get(a);
+
+      if (other?.accountId === a.accountId) {
+        // A split, a re-issue or a rename: nothing was disposed of. The leg
+        // that arrives carries the cost over from the one that left.
+        if (directionOf(a) === 'OUT') continue;
+        events.push({
+          ...base,
+          kind: 'REBOOK',
+          quantity,
+          fromSymbol: other.assetSymbol,
+          replacedQuantity: quantityOf(other),
+          amountSek: 0,
+        });
+        if (other.assetSymbol !== a.assetSymbol) {
+          warn(
+            'Securities exchanged with the cost carried over',
+            `${a.accountName}: ${other.assetSymbol} became ${a.assetSymbol} on ${date}. Not a sale when the ` +
+              `issuer renamed or merged it. A switch you asked for yourself is one, and belongs in K4.`,
+          );
+        }
+      } else if (directionOf(a) === 'OUT') {
+        const destination = other && wrapperOf(other.accountId);
+        if (other && destination === 'DEPA') {
+          events.push({ ...base, kind: 'MOVE', quantity, toAccountId: other.accountId, amountSek: 0 });
+        } else if (other && destination === 'ISK') {
+          // 44 kap. 8 a SS IL: sold for the market value when they are entered in the ISK.
           events.push({
             ...base,
-            kind: 'REBOOK',
-            quantity: quantityOf(a),
-            replacedQuantity: quantityOf(rebooked),
-            amountSek: 0,
+            date: day(other.date),
+            at: Date.parse(other.date),
+            kind: 'DISPOSE',
+            quantity,
+            amountSek: marketValue(other),
           });
-          break;
-        }
-        // A transfer is never a purchase. Between two depa accounts the
-        // pooled average cost already carries across, so the leg is dropped;
-        // from outside, the row's own value is the only basis available.
-        if (landsIn(a) !== 'DEPA') {
-          events.push({ ...base, kind: 'ACQUIRE', quantity: quantityOf(a), amountSek: toSek(a) });
-        }
-        break;
-      }
-      case 'TRANSFER_OUT': {
-        // The matching leg of a re-booking carries it; nothing to do here.
-        if (rebookedWith(a)) break;
-
-        // Only a move into an ISK is a disposal - the shares leave the taxable
-        // wrapper at market value. Anything else just leaves the pool.
-        const destination = landsIn(a);
-        if (destination === 'ISK') {
-          events.push({ ...base, kind: 'DISPOSE', quantity: quantityOf(a), amountSek: toSek(a) });
-        } else if (destination !== 'DEPA') {
-          events.push({ ...base, kind: 'REMOVE', quantity: quantityOf(a), amountSek: 0 });
+        } else {
+          events.push({ ...base, kind: 'REMOVE', quantity, amountSek: 0 });
           warn(
             'Transfers out that went nowhere traceable',
-            `${a.accountName}: ${a.assetSymbol} left on ${day(a.date)} and arrived in ` +
-              `${destination === 'IGNORE' ? 'an account that is not tracked here' : 'no tracked account'}. ` +
+            `${a.accountName}: ${a.assetSymbol} left on ${date} and arrived in ` +
+              `${other ? 'an account that is not tracked here' : 'no tracked account'}. ` +
               `Removed from the holding, not counted as a sale.`,
           );
         }
-        break;
-      }
-      case 'SPLIT': {
-        // The ratio rides in on `amount`: 4 for a 4:1 split, 1/12 for a
-        // 1:12 reverse split.
-        const ratio = amountOf(a);
-        if (ratio > 0) {
-          events.push({ ...base, kind: 'SPLIT', quantity: ratio, amountSek: 0 });
-        } else {
-          warn(
-            'Splits without a ratio',
-            `${a.accountName}: ${a.assetSymbol} split on ${day(a.date)} carries no ratio, so the ` +
-              `cost basis per share is left as it was.`,
-          );
-        }
-        break;
+      } else if (other && wrapperOf(other.accountId) === 'DEPA') {
+        // The leg that left has already moved them.
+      } else if (other && wrapperOf(other.accountId) === 'ISK') {
+        // 44 kap. 22 b SS IL: they cost what they are worth when they leave an ISK.
+        events.push({ ...base, kind: 'ACQUIRE', quantity, amountSek: marketValue(a) });
+      } else {
+        events.push({ ...base, kind: 'ACQUIRE', quantity, amountSek: toSek(a) });
+        warn(
+          'Transfers in at the cost on the row',
+          `${a.accountName}: ${quantity} ${a.assetSymbol} arrived on ${date} from no depa of yours. The cost on ` +
+            `the row is used. For a spin-off (lex Asea) part of the parent's cost belongs here instead.`,
+        );
       }
     }
+  }
+
+  for (const a of inYear.filter(isDepa)) {
+    const where = `${a.accountName}: ${a.assetSymbol || a.currency} on ${day(a.date)}`;
+    if (a.activityType === 'SELL' && SECTION_C_PATTERN.test(a.assetName ?? '')) {
+      warn(
+        'Sales that may belong in avsnitt C',
+        `${where}, ${a.assetName}. Bonds and fixed-income funds go in avsnitt C and exchange-traded notes ` +
+          `may too, with other rules for losses. Counted in avsnitt A here.`,
+      );
+    }
+    if (a.subtype === 'RETURN_OF_CAPITAL' || a.subtype === 'NOTIONAL_DISTRIBUTION') {
+      warn(
+        'Return of capital and notional distributions',
+        a.activityType === 'DIVIDEND'
+          ? `${where} is counted as a dividend, and the cost of the shares is left alone.`
+          : `${where} is not counted at all. Check how it is taxed.`,
+      );
+    }
+    if (a.subtype === 'INTEREST_CHARGE') {
+      warn('Interest paid, not deducted here', `${where}. It may be deductible as an interest expense.`);
+    }
+  }
+  if (conversions.some(isDepa)) {
+    warn(
+      'Currency conversions not declared here',
+      `Exchanging a foreign balance is a disposal of that currency, declared in K4 avsnitt C. This addon ` +
+        `does not calculate it. ${conversions.filter(isDepa).length} conversion(s) in ${year}.`,
+    );
   }
 
   // --- Crypto (K4 avsnitt D) ------------------------------------------
   // Its own average-cost pool, kept apart from the depa one: a coin and a
   // share never pool together, and avsnitt D has different rules on both
   // losses and omkostnadsbelopp.
-  const cryptoIds = new Set(
-    data.accounts.filter((a) => wrapperOf(a.id) === 'CRYPTO').map((a) => a.id),
-  );
-  const crypto = buildCryptoEvents(
-    data.activities.filter((a) => cryptoIds.has(a.accountId)),
-    {
-      toSek,
-      landsInCrypto: (a) => landsIn(a) === 'CRYPTO',
-      rebookedWith,
-    },
-  );
-  const cryptoEvents = crypto.events;
+  const isCrypto = (accountId: string) => wrapperOf(accountId) === 'CRYPTO';
+  const crypto = buildCryptoEvents(activities, { toSek, isCrypto, pairOf: (a) => pairs.get(a) });
   const cryptoRewardRows = crypto.rewards.filter((r) => r.date.slice(0, 4) === String(year));
   const cryptoRewardsSek = cryptoRewardRows.reduce((sum, r) => sum + r.sek, 0);
   warnings.push(...crypto.warnings);
@@ -296,34 +414,60 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
       'Crypto rewards booked as capital income',
       `${Math.round(cryptoRewardsSek)} ${data.baseCurrency} of staking/earn/airdrop rewards are ` +
         `taxed as capital income for ${year} and carried into the pool at that value. Mined coins ` +
-        `belong in inkomst av tjanst instead, and a pure airdrop you did nothing for is normally ` +
-        `untaxed at receipt with omkostnadsbelopp 0 - adjust those by hand.`,
+        `normally belong in inkomst av tjanst instead, and an airdrop you did nothing for may not be ` +
+        `taxed at receipt - adjust those by hand.`,
     );
   }
 
-  // The individual payments behind the dividend and interest totals. Same
-  // filter as the sums below, so the table and the figure cannot disagree.
+  // An importer with no way to book a wallet move or a reward can write it as
+  // a trade plus the opposite cash row. Here that reads as a real sale.
+  for (const a of activities) {
+    if (!isCrypto(a.accountId) || isCash(a)) continue;
+    const mirror = a.activityType === 'SELL' ? 'WITHDRAWAL' : a.activityType === 'BUY' ? 'DEPOSIT' : undefined;
+    if (!mirror || amountOf(a) === 0) continue;
+    const cancelled = cashByAccountDay(a).some(
+      (c) => c.activityType === mirror && c.currency === a.currency && amountOf(c) === amountOf(a),
+    );
+    if (cancelled) {
+      warn(
+        'Crypto trades with the cash cancelled out',
+        `${a.accountName}: ${a.assetSymbol} ${a.activityType} on ${day(a.date)}, beside a ` +
+          `${mirror.toLowerCase()} of the same amount. Counted as a ${a.activityType === 'SELL' ? 'sale' : 'purchase'}: ` +
+          `check that it was not a move between wallets or a reward.`,
+      );
+    }
+  }
+
+  // --- Dividends, interest and fees in a depa -----------------------------
+
+  // The individual payments behind the dividend and interest totals, before
+  // anything was withheld: that is what goes in ruta 7.2.
   const incomeRows: IncomeRow[] = inYear
-    .filter(
-      (a) =>
-        depaIds.has(a.accountId) &&
-        (a.activityType === 'DIVIDEND' || a.activityType === 'INTEREST'),
-    )
+    .filter((a) => isDepa(a) && (a.activityType === 'DIVIDEND' || a.activityType === 'INTEREST'))
     .map((a) => ({
       date: day(a.date),
       symbol: a.assetSymbol,
       name: a.assetName,
       account: a.accountName,
-      amountSek: toSek(a),
+      amountSek: toSek(a, grossOf(a)),
       kind: a.activityType === 'DIVIDEND' ? 'Dividend' : 'Interest',
     }));
+  const incomeSek = (kind: string) =>
+    incomeRows.filter((r) => r.kind === kind).reduce((sum, r) => sum + r.amountSek, 0);
 
-  const sumInYear = (predicate: (a: ActivityDetails) => boolean) =>
-    inYear.filter(predicate).reduce((sum, a) => sum + toSek(a), 0);
+  /** Tax held back from dividends and interest, on the payment itself or on a row of its own. */
+  const withheldSek = (wrapper: Wrapper) =>
+    inYear
+      .filter((a) => wrapperOf(a.accountId) === wrapper)
+      .reduce((sum, a) => {
+        if (a.activityType === 'TAX') return sum + toSek(a);
+        const income = a.activityType === 'DIVIDEND' || a.activityType === 'INTEREST';
+        return income ? sum + toSek(a, taxOf(a)) : sum;
+      }, 0);
 
   // Fund schablonintakt is charged on fund/ETF units held directly in a depa
   // at 1 January - the same quantity replay computeDisposals uses, priced
-  // with the closest quote on or before that date.
+  // with the last quote before that date: the value the year opened with.
   const jan1 = `${year}-01-01`;
   const fundHoldings: FundHolding[] = [];
   for (const [symbol, quantity] of quantityBefore(events, jan1)) {
@@ -353,17 +497,11 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
       continue;
     }
 
-    const price = lastOnOrBefore(info.quotes, jan1, (q) => q.date)?.close;
-    if (price === undefined) {
-      warn('Fund holdings with no price on 1 January', `${symbol}: no quote on or before ${jan1}.`);
-      continue;
-    }
-
-    const rate = info.currency === data.baseCurrency ? 1 : rateOn(info.currency, jan1);
-    if (rate === undefined) {
+    const priceSek = priceOn(symbol, dayBefore(jan1));
+    if (priceSek === undefined) {
       warn(
-        'Missing exchange rate',
-        `No ${info.currency} to ${data.baseCurrency} history for ${symbol}'s fund schablonintakt.`,
+        'Fund holdings with no price on 1 January',
+        `${symbol}: no usable quote before ${jan1}, so its 0.4 % fund schablonintakt is left out.`,
       );
       continue;
     }
@@ -373,7 +511,7 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
       name: symbolNames.get(symbol),
       typeLabel: info.typeLabel,
       quantity,
-      priceSek: price * rate,
+      priceSek,
     });
   }
 
@@ -381,15 +519,16 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
     year,
     isk,
     events,
-    dividendsSek: sumInYear((a) => depaIds.has(a.accountId) && a.activityType === 'DIVIDEND'),
-    interestSek: sumInYear((a) => depaIds.has(a.accountId) && a.activityType === 'INTEREST'),
-    iskWithholdingSek: sumInYear(
-      (a) => wrapperOf(a.accountId) === 'ISK' && a.activityType === 'TAX',
-    ),
-    depaFeesSek: sumInYear((a) => depaIds.has(a.accountId) && a.activityType === 'FEE'),
+    dividendsSek: incomeSek('Dividend'),
+    interestSek: incomeSek('Interest'),
+    iskWithholdingSek: withheldSek('ISK'),
+    depaWithholdingSek: withheldSek('DEPA'),
+    depaFeesSek: inYear
+      .filter((a) => isDepa(a) && a.activityType === 'FEE')
+      .reduce((sum, a) => sum + toSek(a, valueOf(a) || feeOf(a)), 0),
     fundHoldings,
     incomeRows,
-    cryptoEvents,
+    cryptoEvents: crypto.events,
     cryptoRewardsSek,
     cryptoRewardRows,
   });

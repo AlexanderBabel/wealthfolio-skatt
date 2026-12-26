@@ -1,7 +1,8 @@
 import type { ExchangeRate, Quote } from '@wealthfolio/addon-sdk';
 import { describe, expect, it } from 'vitest';
 import { today } from '../lib/dates';
-import { buildRates } from './use-tax-data';
+import type { Activity } from '../lib/activities';
+import { assetsToLoad, buildRates } from './use-tax-data';
 
 const pair = (fromCurrency: string, toCurrency: string, rate: number, closes: [string, number][]) => ({
   r: { id: `${fromCurrency}${toCurrency}`, fromCurrency, toCurrency, rate } as ExchangeRate,
@@ -35,5 +36,30 @@ describe('buildRates', () => {
 
   it('ignores pairs that do not touch the base currency', () => {
     expect(buildRates([pair('USD', 'EUR', 0.9, [['2024-01-02', 0.9]])], 'SEK')).toEqual({});
+  });
+});
+
+describe('assetsToLoad', () => {
+  const row = (a: Record<string, unknown>) =>
+    ({ accountId: 'depa', activityType: 'BUY', assetId: `id-${a.assetSymbol}`, ...a }) as unknown as Activity;
+
+  it('reads every depa security, and prices whatever is moved into an ISK or a depa', () => {
+    const assets = assetsToLoad(
+      [
+        row({ assetSymbol: 'AAA' }),
+        row({ assetSymbol: 'BBB', activityType: 'TRANSFER_IN' }),
+        row({ assetSymbol: 'CCC', accountId: 'isk', activityType: 'TRANSFER_IN' }),
+        row({ assetSymbol: 'DDD', accountId: 'isk' }),
+        row({ assetSymbol: 'EEE', accountId: 'other', activityType: 'TRANSFER_IN' }),
+        row({ assetSymbol: '', assetId: '', activityType: 'TRANSFER_IN' }),
+        row({ assetSymbol: '$CASH-EUR', activityType: 'TRANSFER_IN' }),
+      ],
+      { depa: 'DEPA', isk: 'ISK' },
+    );
+    expect([...assets].map(([symbol, a]) => [symbol, a.assetId, a.needsPrice])).toEqual([
+      ['AAA', 'id-AAA', false],
+      ['BBB', 'id-BBB', true],
+      ['CCC', 'id-CCC', true],
+    ]);
   });
 });

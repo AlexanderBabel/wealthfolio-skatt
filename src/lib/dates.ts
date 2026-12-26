@@ -5,19 +5,33 @@
  * `day()` and none of them should reimplement it.
  */
 
-const pad = (n: number) => String(n).padStart(2, '0');
+// sv-SE writes dates as YYYY-MM-DD.
+const stockholm = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Stockholm' });
+// Formatting is slow, and one year reads every activity's date many times over.
+const days = new Map<string, string>();
 
 /**
- * YYYY-MM-DD in the local calendar, which is the one a Swedish tax year is
- * counted in. Timestamps come back as the instant of local midnight, so a
- * trade on 18 July is stored as `2022-07-17T22:00:00Z` in summer - reading
- * that in UTC would file it a day early, and on 1 January, a year early.
+ * YYYY-MM-DD in Stockholm, where a Swedish tax year is counted, whatever the
+ * machine's own timezone. Timestamps come back as the instant of local
+ * midnight, so a trade on 18 July is stored as `2022-07-17T22:00:00Z` -
+ * reading that in UTC would file it a day early, and on 1 January, a year
+ * early.
  */
 export const day = (d: Date | string): string => {
   if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)) return d;
-  const date = typeof d === 'string' ? new Date(d) : d;
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  if (typeof d !== 'string') return stockholm.format(d);
+  let known = days.get(d);
+  if (!known) days.set(d, (known = stockholm.format(new Date(d))));
+  return known;
 };
+
+/** The calendar day before a YYYY-MM-DD date. */
+export const dayBefore = (date: string): string =>
+  new Date(Date.parse(date) - 86_400_000).toISOString().slice(0, 10);
+
+/** Whole days from `a` to `b`, both YYYY-MM-DD. */
+export const daysBetween = (a: string, b: string): number =>
+  Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
 
 export const today = (): string => day(new Date());
 

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { Activity } from './activities';
+import { valueOf } from './activities';
 import { buildCryptoEvents } from './crypto-events';
+import { pairTransfers } from './transfers';
 
 /**
  * Fixtures are synthetic on purpose: placeholder tickers, a placeholder
@@ -9,8 +12,6 @@ import { buildCryptoEvents } from './crypto-events';
  * produces: a recurring reward drip, a dust conversion landing on the same
  * day as one, a token rebrand, and plain sales.
  */
-type Activity = Parameters<typeof buildCryptoEvents>[0][number];
-
 // The SDK type keeps amounts as strings and the date as a Date. Writing the
 // fixtures the way the importer actually produces them is more readable than
 // satisfying that shape, so the cast happens once, here.
@@ -30,9 +31,15 @@ const activity = (a: Record<string, unknown>): Activity =>
 
 // One EUR is ten SEK here, so a converted amount is obvious at a glance.
 const helpers = {
-  toSek: (a: Activity) => (Number(a.amount ?? 0) || 0) * 10,
-  landsInCrypto: () => false,
-  rebookedWith: () => undefined,
+  toSek: (a: Activity, value = valueOf(a)) => value * 10,
+  pairOf: () => undefined,
+  isCrypto: () => true,
+};
+
+/** With the transfers paired the way the page does it. */
+const paired = (activities: Activity[], isCrypto: (accountId: string) => boolean = () => true) => {
+  const pairs = pairTransfers(activities, () => 0.02);
+  return buildCryptoEvents(activities, { ...helpers, pairOf: (a) => pairs.get(a), isCrypto });
 };
 
 describe('buildCryptoEvents', () => {
@@ -110,8 +117,7 @@ describe('buildCryptoEvents', () => {
   });
 
   it('treats a move between two of your own wallets as neither sale nor reward', () => {
-    const ownWallet = { ...helpers, landsInCrypto: () => true };
-    const { events, rewards } = buildCryptoEvents(
+    const { events, rewards } = paired(
       [
         activity({ id: 'out', activityType: 'TRANSFER_OUT', assetSymbol: 'AAA', quantity: 1, amount: 500 }),
         activity({
@@ -123,10 +129,9 @@ describe('buildCryptoEvents', () => {
           amount: 500,
         }),
       ],
-      ownWallet,
     );
 
-    expect(events).toEqual([]);
+    expect(events.map((e) => [e.kind, e.toAccountId])).toEqual([['MOVE', 'wallet-2']]);
     expect(rewards).toEqual([]);
   });
 
@@ -138,5 +143,110 @@ describe('buildCryptoEvents', () => {
 
     expect(events[0]).toMatchObject({ kind: 'REMOVE', amountSek: 0 });
     expect(warnings[0].category).toBe('Crypto that left without a traceable destination');
+  });
+
+  it('takes the booked amount as final, fee included', () => {
+    const { events } = buildCryptoEvents(
+      [
+        activity({ activityType: 'BUY', quantity: 1, amount: 101, fee: 1 }),
+        activity({ activityType: 'SELL', quantity: 1, amount: 118, fee: 2 }),
+      ],
+      helpers,
+    );
+    expect(events.map((e) => e.amountSek)).toEqual([1010, 1180]);
+  });
+
+  it('ignores money moving through the account', () => {
+    const cash = { assetId: '', assetSymbol: '', quantity: 0, amount: 50 };
+    const { events, rewards, warnings } = paired([
+      activity({ ...cash, activityType: 'TRANSFER_IN' }),
+      activity({ ...cash, activityType: 'TRANSFER_OUT', subtype: 'FXEXCHANGE', sourceGroupId: 'g' }),
+      activity({ ...cash, activityType: 'TRANSFER_IN', subtype: 'FXEXCHANGE', sourceGroupId: 'g', currency: 'USD' }),
+      activity({ ...cash, activityType: 'TRANSFER_OUT', assetSymbol: '$CASH-EUR' }),
+    ]);
+    expect([events, rewards, warnings]).toEqual([[], [], []]);
+  });
+
+  it('books a staking reward as income and as coins bought at that value', () => {
+    const { events, rewards } = buildCryptoEvents(
+      [activity({ activityType: 'INTEREST', subtype: 'STAKING_REWARD', quantity: 3, amount: 6 })],
+      helpers,
+    );
+    expect(rewards.map((r) => [r.quantity, r.sek])).toEqual([[3, 60]]);
+    expect(events).toMatchObject([{ kind: 'ACQUIRE', quantity: 3, amountSek: 60 }]);
+  });
+
+  it('counts interest paid in money as income only', () => {
+    const { events, rewards } = buildCryptoEvents(
+      [activity({ activityType: 'INTEREST', assetId: '', assetSymbol: '', quantity: 0, amount: 6 })],
+      helpers,
+    );
+    expect(rewards.map((r) => r.sek)).toEqual([60]);
+    expect(events).toEqual([]);
+  });
+
+  it('does not sell a withdrawn coin for a small reward that landed the same day', () => {
+    const { events, rewards } = paired([
+      activity({ activityType: 'TRANSFER_OUT', assetSymbol: 'BBB', quantity: 1, amount: 5000 }),
+      activity({ activityType: 'TRANSFER_IN', assetSymbol: 'AAA', quantity: 1, amount: 2 }),
+    ]);
+    expect(events.map((e) => [e.kind, e.symbol])).toEqual([['REMOVE', 'BBB'], ['ACQUIRE', 'AAA']]);
+    expect(rewards.map((r) => r.sek)).toEqual([20]);
+  });
+
+  it('follows a linked swap whatever the two sides are booked at', () => {
+    const { events, rewards } = paired([
+      activity({ activityType: 'TRANSFER_OUT', assetSymbol: 'BBB', quantity: 1, amount: 100, sourceGroupId: 's' }),
+      activity({ activityType: 'TRANSFER_IN', assetSymbol: 'AAA', quantity: 1, amount: 900, sourceGroupId: 's' }),
+    ]);
+    expect(events.map((e) => [e.kind, e.symbol, e.amountSek])).toEqual([
+      ['DISPOSE', 'BBB', 9000],
+      ['ACQUIRE', 'AAA', 9000],
+    ]);
+    expect(rewards).toEqual([]);
+  });
+
+  it('does not tax a wallet move that lost its network fee on the way', () => {
+    const { events, rewards, warnings } = paired([
+      activity({ activityType: 'TRANSFER_OUT', quantity: 1, amount: 1000 }),
+      activity({ activityType: 'TRANSFER_IN', accountId: 'wallet-2', quantity: 0.99, amount: 990 }),
+    ]);
+    expect(rewards).toEqual([]);
+    expect(events.map((e) => e.kind)).toEqual(['MOVE', 'REMOVE']);
+    expect(events[0].quantity).toBeCloseTo(0.99, 12);
+    expect(events[1].quantity).toBeCloseTo(0.01, 12);
+    expect(warnings.map((w) => w.category)).toEqual(['Network fees paid in crypto']);
+  });
+
+  it('does not tax coins that came from an account of your own outside crypto', () => {
+    const { events, rewards, warnings } = paired(
+      [
+        activity({ activityType: 'TRANSFER_OUT', accountId: 'other', quantity: 1, amount: 10 }),
+        activity({ activityType: 'TRANSFER_IN', quantity: 1, amount: 10 }),
+      ],
+      (id) => id !== 'other',
+    );
+    expect(rewards).toEqual([]);
+    expect(events).toMatchObject([{ kind: 'ACQUIRE', amountSek: 100 }]);
+    expect(warnings.map((w) => w.category)).toEqual(['Crypto from an account not marked Crypto']);
+  });
+
+  it('warns about a coin that arrives with no value on it', () => {
+    const { warnings } = buildCryptoEvents(
+      [activity({ activityType: 'TRANSFER_IN', quantity: 1, amount: null })],
+      helpers,
+    );
+    expect(warnings.map((w) => w.category)).toEqual(['Crypto received with no value on record']);
+    const swap = paired([
+      activity({ activityType: 'TRANSFER_OUT', assetSymbol: 'BBB', amount: 5 }),
+      activity({ activityType: 'TRANSFER_IN', amount: null }),
+    ]);
+    expect(swap.warnings.map((w) => w.category)).toEqual(['Crypto received with no value on record']);
+  });
+
+  it('warns about a split with no ratio', () => {
+    const { events, warnings } = buildCryptoEvents([activity({ activityType: 'SPLIT', amount: 0 })], helpers);
+    expect(events).toEqual([]);
+    expect(warnings.map((w) => w.category)).toEqual(['Splits without a ratio']);
   });
 });

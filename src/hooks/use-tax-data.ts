@@ -10,6 +10,7 @@ import type {
   Quote,
 } from '@wealthfolio/addon-sdk';
 import { useEffect } from 'react';
+import { directionOf, isCash, isPosted, type Activity } from '../lib/activities';
 import { day, lastOnOrBefore, today } from '../lib/dates';
 import { loadWrappers, type WrapperMap } from '../lib/storage';
 
@@ -70,7 +71,7 @@ interface AssetInfo {
   typeKnown: boolean;
   /** Human label for the detected type, e.g. "ETF" or "Mutual Fund". */
   typeLabel?: string;
-  /** Close prices ascending by date, for valuing the holding at 1 January. Empty unless a fund. */
+  /** Close prices ascending by date. Empty unless a fund, or moved into an ISK or a depa. */
   quotes: { date: string; close: number }[];
 }
 
@@ -82,7 +83,7 @@ export interface TaxData {
   baseCurrency: string;
   /** Daily rate history to base currency, keyed by the foreign currency. */
   rates: Record<string, RatePoint[]>;
-  /** One entry per symbol ever held in a depa account - for the fund schablonintakt. */
+  /** One entry per symbol assetsToLoad picked. */
   assets: Record<string, AssetInfo>;
   years: number[];
 }
@@ -124,6 +125,28 @@ export function buildRates(
     if (points.length > 0) rates[foreign] = points;
   }
   return rates;
+}
+
+/**
+ * The securities whose details are read: everything ever in a depa, for the
+ * fund schablonintakt, plus whatever was moved into an ISK. A transfer row says
+ * what the shares cost, so those that are taxed at market value need a price.
+ */
+export function assetsToLoad(activities: Activity[], wrappers: WrapperMap) {
+  const assets = new Map<string, { assetId: string; name?: string; needsPrice: boolean }>();
+  for (const a of activities) {
+    const wrapper = wrappers[a.accountId];
+    if (isCash(a) || (wrapper !== 'DEPA' && wrapper !== 'ISK')) continue;
+    const needsPrice = directionOf(a) === 'IN';
+    if (wrapper === 'ISK' && !needsPrice) continue;
+    const known = assets.get(a.assetSymbol);
+    assets.set(a.assetSymbol, {
+      assetId: known?.assetId ?? a.assetId,
+      name: known?.name ?? a.assetName,
+      needsPrice: needsPrice || !!known?.needsPrice,
+    });
+  }
+  return assets;
 }
 
 export interface LoadProgress {
@@ -179,13 +202,14 @@ export function useTaxData(ctx: AddonContext, onProgress?: (progress: LoadProgre
       };
 
       report({ fraction: 0.02, label: 'Reading accounts and activities…' });
-      const [accounts, wrappers, activities, exchangeRates] = await Promise.all([
+      const [accounts, wrappers, allActivities, exchangeRates] = await Promise.all([
         ctx.api.accounts.getAll(),
         loadWrappers(ctx),
         ctx.api.activities.getAll(),
         ctx.api.exchangeRates.getAll().catch(() => []),
       ]);
 
+      const activities = allActivities.filter(isPosted);
       const tracked = accounts.filter((a) => (wrappers[a.id] ?? 'IGNORE') !== 'IGNORE');
       const firstDate = activities.reduce(
         (min, a) => (day(a.date) < min ? day(a.date) : min),
@@ -197,19 +221,11 @@ export function useTaxData(ctx: AddonContext, onProgress?: (progress: LoadProgre
       const depaAccountIds = new Set(
         accounts.filter((a) => (wrappers[a.id] ?? 'IGNORE') === 'DEPA').map((a) => a.id),
       );
-      const depaAssetIds = new Map<string, string>();
-      const depaAssetNames = new Map<string, string>();
-      for (const a of activities) {
-        if (!depaAccountIds.has(a.accountId)) continue;
-        if (!depaAssetIds.has(a.assetSymbol)) depaAssetIds.set(a.assetSymbol, a.assetId);
-        if (a.assetName && !depaAssetNames.has(a.assetSymbol)) {
-          depaAssetNames.set(a.assetSymbol, a.assetName);
-        }
-      }
+      const wantedAssets = assetsToLoad(activities, wrappers);
       // Progress is one tick per network round trip below. Every exchange rate
       // fires one, so the count is exact even before the base currency is known.
       const totalTicks =
-        tracked.length + depaAccountIds.size + depaAssetIds.size + exchangeRates.length;
+        tracked.length + depaAccountIds.size + wantedAssets.size + exchangeRates.length;
       let doneTicks = 0;
       const tick = (label: string) => {
         doneTicks += 1;
@@ -262,11 +278,11 @@ export function useTaxData(ctx: AddonContext, onProgress?: (progress: LoadProgre
       });
 
       // Most of the load is price history, and it only prices funds at
-      // 1 January - so a security's type is settled first and only a fund's
-      // history is fetched. Under a burst of requests the server answers each
+      // 1 January and transfers - so a security's type is settled first and
+      // no other history is fetched. Under a burst of requests the server answers each
       // one slower, so the ones skipped here speed up everything else too.
       const assetsP = Promise.all(
-        [...depaAssetIds].map(async ([symbol, assetId]) => {
+        [...wantedAssets].map(async ([symbol, { assetId, name, needsPrice }]) => {
           const holding = (await holdingsP).get(symbol);
           const category = holding?.instrument?.classifications?.assetType;
           const categoryKnown = !!category && category.key !== 'OTHER_UNKNOWN';
@@ -285,17 +301,18 @@ export function useTaxData(ctx: AddonContext, onProgress?: (progress: LoadProgre
           // Wealthfolio's own classification is the one signal reliable enough
           // to also rule a fund OUT, since it is confirmed correct against a
           // real holding - unless it could not classify the asset at all.
-          const nameMatch = FUND_NAME_PATTERN.test(depaAssetNames.get(symbol) ?? '');
+          const nameMatch = FUND_NAME_PATTERN.test(name ?? '');
           const providerMatch = /ETF|FUND/i.test(profile?.instrumentType ?? '');
           const isFund = categoryKnown ? FUND_INSTRUMENT_KEYS.has(category!.key) : providerMatch || nameMatch;
 
-          const history = isFund
+          const history = isFund || needsPrice
             ? await ctx.api.quotes.getHistory(assetId).catch(() => [] as Quote[])
             : [];
           tick(`Pricing ${symbol}…`);
           return {
             symbol,
-            rawCurrency: holding?.instrument?.currency ?? profile?.quoteCcy,
+            // What the prices are in comes first: it is the prices that are converted.
+            rawCurrency: history.at(-1)?.currency ?? holding?.instrument?.currency ?? profile?.quoteCcy,
             history,
             info: {
               isFund,

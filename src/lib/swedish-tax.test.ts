@@ -38,6 +38,12 @@ describe('schablonintakt rate', () => {
     expect(schablonRate(2024)).toBeCloseTo(0.0362, 10); // 2.62 % + 1
   });
 
+  it('matches the percentages Skatteverket publishes for 2025 and 2027', () => {
+    // skatteverket.se, Belopp och procent: 2,96 % for 2025 and 3,88 % for 2027.
+    expect(schablonRate(2025)).toBeCloseTo(0.0296, 10); // 1.96 % + 1
+    expect(schablonRate(2027)).toBeCloseTo(0.0388, 10); // 2.88 % + 1
+  });
+
   it('never falls below the 1.25 % floor', () => {
     expect(schablonRate(2022)).toBeCloseTo(0.0125, 10); // 0.23 % + 1 = 1.23 %
     expect(schablonRate(2021)).toBeCloseTo(0.0125, 10); // negative rate
@@ -91,7 +97,9 @@ describe('schablonintakt rate', () => {
 
   it('has no fribelopp before 2025', () => {
     expect(fribelopp(2024)).toBe(0);
+    expect(fribelopp(2025)).toBe(150_000);
     expect(fribelopp(2026)).toBe(300_000);
+    expect(fribelopp(2027)).toBe(300_000);
   });
 });
 
@@ -266,6 +274,77 @@ describe('genomsnittsmetoden', () => {
 
     expect(warnings).toHaveLength(0);
     expect(rows[0].omkostnadsbelopp).toBeCloseTo(1000, 6);
+  });
+
+  it('counts a same-day purchase before the sale, whatever order the rows arrive in', () => {
+    // Wealthfolio returns activities newest first.
+    const { rows, warnings } = computeDisposals([sell('2026-01-10', 10, 1500), buy('2026-01-10', 10, 1000)], 2026);
+    expect(warnings).toHaveLength(0);
+    expect(rows[0].omkostnadsbelopp).toBeCloseTo(1000, 6);
+  });
+
+  it('follows the clock within a day when the rows carry one', () => {
+    // Bought 10 at 100, sold 10, then bought 10 at 300 the same afternoon.
+    const { rows } = computeDisposals(
+      [
+        { ...buy('2026-01-10', 10, 3000), at: 3 },
+        { ...sell('2026-01-10', 10, 1500), at: 2 },
+        { ...buy('2026-01-10', 10, 1000), at: 1 },
+      ],
+      2026,
+    );
+    expect(rows[0].omkostnadsbelopp).toBeCloseTo(1000, 6);
+  });
+
+  it('splits only the shares in the account that booked the split', () => {
+    // 10 shares at each of two brokers, 2 000 kr in all, then 2:1. One broker
+    // books a ratio, the other a transfer pair. 40 shares, so 10 cost 500 kr.
+    const { rows } = computeDisposals(
+      [
+        { ...buy('2025-01-10', 10, 1000), accountId: 'a' },
+        { ...buy('2025-01-10', 10, 1000), accountId: 'b' },
+        { ...buy('2025-06-01', 2, 0), accountId: 'a', kind: 'SPLIT' },
+        { ...buy('2025-06-02', 20, 0), accountId: 'b', kind: 'REBOOK', replacedQuantity: 10 },
+        { ...sell('2026-01-10', 10, 800), accountId: 'a' },
+      ],
+      2026,
+    );
+    expect(rows[0].omkostnadsbelopp).toBeCloseTo(500, 6);
+  });
+
+  it('splits shares that were moved to another depa first', () => {
+    const { rows } = computeDisposals(
+      [
+        { ...buy('2025-01-10', 10, 1000), accountId: 'a' },
+        { ...buy('2025-03-01', 10, 0), accountId: 'a', kind: 'MOVE', toAccountId: 'b' },
+        { ...buy('2025-06-01', 2, 0), accountId: 'b', kind: 'SPLIT' },
+        { ...sell('2026-01-10', 20, 1500), accountId: 'b' },
+      ],
+      2026,
+    );
+    expect(rows[0].omkostnadsbelopp).toBeCloseTo(1000, 6);
+  });
+
+  it('carries the cost to a security that replaces another', () => {
+    // 10 AAA for 1 000 kr become 5 BBB; 5 BBB already held at 2 000 kr.
+    const { rows } = computeDisposals(
+      [
+        buy('2025-01-10', 10, 1000),
+        { ...buy('2025-01-10', 5, 2000), symbol: 'BBB' },
+        { ...buy('2025-06-01', 5, 0), symbol: 'BBB', kind: 'REBOOK', fromSymbol: 'AAA', replacedQuantity: 10 },
+        { ...sell('2026-01-10', 10, 4000), symbol: 'BBB' },
+      ],
+      2026,
+    );
+    expect(rows[0].omkostnadsbelopp).toBeCloseTo(3000, 6);
+  });
+
+  it('says so when a split or exchange has no holding to carry over', () => {
+    const { warnings } = computeDisposals(
+      [{ ...buy('2025-06-01', 20, 0), kind: 'REBOOK', replacedQuantity: 10 }],
+      2026,
+    );
+    expect(warnings.map((w) => w.category)).toEqual(['Splits and exchanges with no purchase on record']);
   });
 
   it('still reports a genuine overdraft', () => {
@@ -569,9 +648,12 @@ describe('crypto (K4 avsnitt D)', () => {
     expect(detailK4(rows)).toHaveLength(2);
     expect(detailK4(rows).map((r) => r.vinst)).toEqual([50, 0]);
     expect(detailK4(rows).map((r) => r.forlust)).toEqual([0, 50]);
-    // Per coin the two disposals wash out into a single break-even row.
-    expect(summarizeK4(rows)).toHaveLength(1);
-    expect(summarizeK4(rows)[0]).toMatchObject({ forsaljningspris: 200, vinst: 0, forlust: 0 });
+    // Skatteverket: "Det sker ingen kvittning" in avsnitt D. Summed per coin,
+    // the gain and the loss still need a row each or the 70 % rule is lost.
+    expect(summarizeK4(rows, { separateLosses: true })).toEqual([
+      { symbol: 'BTC', name: undefined, quantity: 1, forsaljningspris: 150, omkostnadsbelopp: 100, vinst: 50, forlust: 0 },
+      { symbol: 'BTC', name: undefined, quantity: 1, forsaljningspris: 50, omkostnadsbelopp: 100, vinst: 0, forlust: 50 },
+    ]);
   });
 });
 

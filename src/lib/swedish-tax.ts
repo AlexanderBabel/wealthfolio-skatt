@@ -34,8 +34,9 @@ export const SLR_NOV_30: Record<number, number> = {
   2021: 0.23,
   2022: 1.94,
   2023: 2.62,
-  2024: 2.06,
+  2024: 1.96,
   2025: 2.55,
+  2026: 2.88,
 };
 
 /** ISK exists from 1 January 2012; earlier years have no schablonintakt. */
@@ -52,10 +53,11 @@ const ISK_FIRST_YEAR = 2012;
 const FUND_SCHABLON_RATE = 0.004;
 const FUND_SCHABLON_FIRST_YEAR = 2012;
 
-/** Fribelopp: kapitalunderlaget is reduced by this before the rate applies. */
+/** Fribelopp: kapitalunderlaget is reduced by this before the rate applies (42 kap. 48 § IL). */
 const FRIBELOPP: Record<number, number> = {
   2025: 150_000,
   2026: 300_000,
+  2027: 300_000,
 };
 
 /**
@@ -117,12 +119,22 @@ export interface SecurityEvent {
   symbol: string;
   name?: string;
   account: string;
+  /** Tells accounts apart where names repeat. Falls back to `account`. */
+  accountId?: string;
+  /** Milliseconds, to order events within a day. */
+  at?: number;
   /**
    * REMOVE takes shares out of the pool without a taxable disposal. REBOOK is a
    * split or a broker re-issue booked as a pair of transfers: the share count
    * changes, the cost does not. SPLIT is the same event booked as a ratio.
+   * MOVE shifts shares to another account in the same pool, which only matters
+   * for a later SPLIT: that applies to the shares in its own account.
    */
-  kind: 'ACQUIRE' | 'DISPOSE' | 'REMOVE' | 'REBOOK' | 'SPLIT';
+  kind: 'ACQUIRE' | 'DISPOSE' | 'REMOVE' | 'REBOOK' | 'SPLIT' | 'MOVE';
+  /** MOVE: where the shares went. */
+  toAccountId?: string;
+  /** REBOOK: the security that was replaced, when it is not `symbol` itself. */
+  fromSymbol?: string;
   /** SPLIT: the ratio - 4 for a 4:1 split, 1/12 for a 1:12 reverse split. */
   quantity: number;
   /** REBOOK: how many shares the new `quantity` replaces. */
@@ -130,7 +142,7 @@ export interface SecurityEvent {
   /**
    * ACQUIRE: everything paid, courtage included (adds to omkostnadsbelopp).
    * DISPOSE: proceeds after courtage (forsaljningspris, 44 kap. 13 § IL).
-   * REMOVE, REBOOK and SPLIT: ignored.
+   * The other kinds ignore it.
    */
   amountSek: number;
 }
@@ -161,45 +173,43 @@ export interface K4Summary {
   forlust: number;
 }
 
+/** Amounts go on K4 in whole kronor, and a row's result has to follow from what is printed on it. */
+function k4Line(row: Pick<K4Row, 'symbol' | 'name' | 'quantity' | 'forsaljningspris' | 'omkostnadsbelopp'>): K4Summary {
+  const forsaljningspris = Math.round(row.forsaljningspris);
+  const omkostnadsbelopp = Math.round(row.omkostnadsbelopp);
+  const result = forsaljningspris - omkostnadsbelopp;
+  return {
+    symbol: row.symbol,
+    name: row.name,
+    quantity: row.quantity,
+    forsaljningspris,
+    omkostnadsbelopp,
+    vinst: Math.max(result, 0),
+    forlust: Math.max(-result, 0),
+  };
+}
+
 /**
- * Skatteverket's K4 avsnitt A wants one line per security per year - sum
- * every disposal of it first, then round each amount to a whole krona
- * (helt krontal) before splitting the result into vinst or forlust, so the
- * row is internally consistent with what is printed on it.
+ * One line per security for the whole year. In avsnitt A gains and losses
+ * offset each other in full anyway, so they share the line. In avsnitt D they
+ * do not - a loss counts at 70 % - so `separateLosses` keeps a line for each.
  */
-export function summarizeK4(rows: K4Row[]): K4Summary[] {
-  const bySymbol = new Map<string, K4Summary>();
-
+export function summarizeK4(rows: K4Row[], options: { separateLosses?: boolean } = {}): K4Summary[] {
+  const groups = new Map<string, K4Row>();
   for (const row of rows) {
-    const existing = bySymbol.get(row.symbol) ?? {
-      symbol: row.symbol,
-      name: row.name,
-      quantity: 0,
-      forsaljningspris: 0,
-      omkostnadsbelopp: 0,
-      vinst: 0,
-      forlust: 0,
-    };
-    existing.quantity += row.quantity;
-    existing.forsaljningspris += row.forsaljningspris;
-    existing.omkostnadsbelopp += row.omkostnadsbelopp;
-    bySymbol.set(row.symbol, existing);
+    const key = options.separateLosses ? `${row.symbol}|${row.result < 0}` : row.symbol;
+    const sum = groups.get(key);
+    if (!sum) {
+      groups.set(key, { ...row });
+      continue;
+    }
+    sum.quantity += row.quantity;
+    sum.forsaljningspris += row.forsaljningspris;
+    sum.omkostnadsbelopp += row.omkostnadsbelopp;
   }
-
-  return [...bySymbol.values()]
-    .map((s) => {
-      const forsaljningspris = Math.round(s.forsaljningspris);
-      const omkostnadsbelopp = Math.round(s.omkostnadsbelopp);
-      const result = forsaljningspris - omkostnadsbelopp;
-      return {
-        ...s,
-        forsaljningspris,
-        omkostnadsbelopp,
-        vinst: result > 0 ? result : 0,
-        forlust: result < 0 ? -result : 0,
-      };
-    })
-    .sort((a, b) => a.symbol.localeCompare(b.symbol));
+  return [...groups.values()]
+    .map(k4Line)
+    .sort((a, b) => a.symbol.localeCompare(b.symbol) || b.vinst - a.vinst);
 }
 
 /**
@@ -207,22 +217,7 @@ export function summarizeK4(rows: K4Row[]): K4Summary[] {
  * crypto that way - each avyttring on its own row - where avsnitt A is
  * summarised per security for the whole year.
  */
-export function detailK4(rows: K4Row[]): K4Summary[] {
-  return rows.map((row) => {
-    const forsaljningspris = Math.round(row.forsaljningspris);
-    const omkostnadsbelopp = Math.round(row.omkostnadsbelopp);
-    const result = forsaljningspris - omkostnadsbelopp;
-    return {
-      symbol: row.symbol,
-      name: row.name,
-      quantity: row.quantity,
-      forsaljningspris,
-      omkostnadsbelopp,
-      vinst: result > 0 ? result : 0,
-      forlust: result < 0 ? -result : 0,
-    };
-  });
-}
+export const detailK4 = (rows: K4Row[]): K4Summary[] => rows.map(k4Line);
 
 /**
  * A single payment that is capital income in its own right rather than the
@@ -253,6 +248,8 @@ export interface TaxYearInput {
   incomeRows?: IncomeRow[];
   /** Withholding tax seen on ISK dividends. Informational only. */
   iskWithholdingSek: number;
+  /** Tax held back from depa dividends and interest. Informational only. */
+  depaWithholdingSek?: number;
   /** Depa fees. Forvaltningsutgifter, not deductible since 2016. */
   depaFeesSek: number;
   /** One entry per fund/ETF symbol held in a depa on 1 January. */
@@ -311,6 +308,8 @@ export interface TaxYearResult {
     deductibleResult: number;
     dividends: number;
     interest: number;
+    /** Tax held back from those payments - may be credited, never deducted here. */
+    withholding: number;
     fees: number;
     /** One row per fund/ETF symbol, valued and taxed individually. */
     fundHoldings: FundHoldingRow[];
@@ -388,60 +387,117 @@ export interface DisposalOptions {
   schablonmetoden?: boolean;
 }
 
+interface Position {
+  quantity: number;
+  cost: number;
+  /** How much of `quantity` sits in each account. */
+  byAccount: Map<string, number>;
+}
+
+const accountOf = (e: SecurityEvent) => e.accountId ?? e.account;
+
+/** A split counts first: a trade on the split date is already in new shares. */
+const KIND_ORDER = { SPLIT: 0, REBOOK: 0, ACQUIRE: 1, MOVE: 2, DISPOSE: 3, REMOVE: 3 } as const;
+
+const chronological = (a: SecurityEvent, b: SecurityEvent) => {
+  const byDay = a.date.localeCompare(b.date);
+  if (byDay) return byDay;
+  const order = KIND_ORDER[a.kind] - KIND_ORDER[b.kind];
+  if (KIND_ORDER[a.kind] === 0 || KIND_ORDER[b.kind] === 0) return order;
+  return (a.at ?? 0) - (b.at ?? 0) || order;
+};
+
 /**
- * Genomsnittsmetoden: omkostnadsbeloppet for a sale is the average cost of
- * every share of that security held, pooled across accounts. Needs the full
- * history, not just the year being reported, so `events` is all-time.
+ * Replays every event in order over the pooled holdings. `onDispose` sees each
+ * sale with the holding as it was just before it.
+ */
+function replay(
+  events: SecurityEvent[],
+  onDispose: (e: SecurityEvent, pos: Position) => void,
+  onUnknownHolding: (e: SecurityEvent) => void = () => {},
+): Map<string, Position> {
+  const held = new Map<string, Position>();
+  const positionOf = (symbol: string): Position => {
+    let pos = held.get(symbol);
+    if (!pos) held.set(symbol, (pos = { quantity: 0, cost: 0, byAccount: new Map() }));
+    return pos;
+  };
+  const add = (pos: Position, account: string, quantity: number, cost: number) => {
+    pos.quantity += quantity;
+    pos.cost += cost;
+    pos.byAccount.set(account, (pos.byAccount.get(account) ?? 0) + quantity);
+  };
+  /** Takes shares out at the average cost and returns what they cost. */
+  const take = (pos: Position, account: string, wanted: number): number => {
+    const quantity = Math.min(wanted, pos.quantity);
+    const cost = pos.quantity > 0 ? (pos.cost / pos.quantity) * quantity : 0;
+    add(pos, account, -quantity, -cost);
+    return cost;
+  };
+
+  for (const e of [...events].sort(chronological)) {
+    const pos = positionOf(e.symbol);
+    const account = accountOf(e);
+    switch (e.kind) {
+      case 'ACQUIRE':
+        add(pos, account, e.quantity, e.amountSek);
+        break;
+      case 'DISPOSE':
+        onDispose(e, pos);
+        take(pos, account, e.quantity);
+        break;
+      case 'REMOVE':
+        take(pos, account, e.quantity);
+        break;
+      case 'MOVE':
+        add(pos, account, -e.quantity, 0);
+        add(pos, e.toAccountId ?? account, e.quantity, 0);
+        break;
+      case 'SPLIT': {
+        // More shares (or fewer) for the same money: only the count changes.
+        const inAccount = pos.byAccount.get(account) ?? 0;
+        if (inAccount <= 0) onUnknownHolding(e);
+        else add(pos, account, inAccount * (e.quantity - 1), 0);
+        break;
+      }
+      case 'REBOOK': {
+        // Whatever came out is replaced by what went in, at the same cost.
+        const from = positionOf(e.fromSymbol ?? e.symbol);
+        if (from.quantity <= 0) onUnknownHolding(e);
+        const cost = take(from, account, e.replacedQuantity ?? 0);
+        add(pos, account, e.quantity, cost);
+        break;
+      }
+    }
+  }
+  return held;
+}
+
+/**
+ * Genomsnittsmetoden (48 kap. 7 § IL): omkostnadsbeloppet for a sale is the
+ * average cost of every share of that security held, pooled across accounts.
+ * Needs the full history, not just the year being reported, so `events` is
+ * all-time.
  */
 export function computeDisposals(
   events: SecurityEvent[],
   year: number,
   options: DisposalOptions = {},
 ): { rows: K4Row[]; warnings: Warning[] } {
-  // Schablonmetoden is a rule for marknadsnoterade delagarratter only. Crypto
-  // is an "annan tillgang" (K4 avsnitt D), where it does not exist at all.
+  // Schablonmetoden is a rule for marknadsnoterade delagarratter only (48 kap.
+  // 15 § IL). Crypto is an "annan tillgang" (K4 avsnitt D), where it does not
+  // exist at all.
   const schablonAllowed = options.schablonmetoden !== false;
-  const held = new Map<string, { quantity: number; cost: number }>();
   const rows: K4Row[] = [];
   const warnings: Warning[] = [];
 
-  const sorted = [...events].sort((a, b) => a.date.localeCompare(b.date));
-
-  for (const e of sorted) {
-    const pos = held.get(e.symbol) ?? { quantity: 0, cost: 0 };
-
-    if (e.kind === 'ACQUIRE') {
-      held.set(e.symbol, { quantity: pos.quantity + e.quantity, cost: pos.cost + e.amountSek });
-      continue;
-    }
-
-    if (e.kind === 'REMOVE') {
-      const quantity = Math.min(e.quantity, pos.quantity);
-      const share = pos.quantity > 0 ? (pos.cost / pos.quantity) * quantity : 0;
-      held.set(e.symbol, { quantity: pos.quantity - quantity, cost: pos.cost - share });
-      continue;
-    }
-
-    if (e.kind === 'SPLIT') {
-      // More shares (or fewer) for the same money: only the count changes.
-      held.set(e.symbol, { quantity: pos.quantity * e.quantity, cost: pos.cost });
-      continue;
-    }
-
-    if (e.kind === 'REBOOK') {
-      // Whatever came out is replaced by what went in, at the same cost.
-      held.set(e.symbol, {
-        quantity: pos.quantity - (e.replacedQuantity ?? 0) + e.quantity,
-        cost: pos.cost,
-      });
-      continue;
-    }
-
+  const onDispose = (e: SecurityEvent, pos: Position) => {
     const schablonOmkostnad = schablonAllowed ? e.amountSek * 0.2 : 0;
     let omkostnadsbelopp: number;
     let note: string | undefined;
 
-    if (pos.quantity <= 0) {
+    // Below this it is what float error leaves of a holding sold in full.
+    if (pos.quantity <= 1e-12) {
       // Nothing on record to sell from - an acquisition is missing from the
       // imported history. Schablonmetoden is the defensible fallback where it
       // is allowed; where it is not, the whole proceeds are taxed and the gap
@@ -458,7 +514,6 @@ export function computeDisposals(
             `andra tillgangar - omkostnadsbelopp counted as 0, so the whole sale is taxed.`,
       });
     } else {
-      const quantity = Math.min(e.quantity, pos.quantity);
       // Share counts accumulate float error over years of fractional trades, so
       // "2 against 1.9999999999999998" is the same holding, not an overdraft.
       const overdraft = e.quantity - pos.quantity;
@@ -471,11 +526,7 @@ export function computeDisposals(
             `${pos.quantity} on record.`,
         });
       }
-      omkostnadsbelopp = (pos.cost / pos.quantity) * quantity;
-      held.set(e.symbol, {
-        quantity: pos.quantity - quantity,
-        cost: pos.cost - omkostnadsbelopp,
-      });
+      omkostnadsbelopp = (pos.cost / pos.quantity) * Math.min(e.quantity, pos.quantity);
     }
 
     if (e.date.slice(0, 4) === String(year)) {
@@ -493,41 +544,25 @@ export function computeDisposals(
         note,
       });
     }
-  }
+  };
 
+  replay(events, onDispose, (e) =>
+    warnings.push({
+      category: 'Splits and exchanges with no purchase on record',
+      detail: `${e.account}: ${e.fromSymbol ?? e.symbol} on ${e.date}, with no holding to carry the cost over from.`,
+    }),
+  );
   return { rows, warnings };
 }
 
 /**
  * Quantity held per symbol immediately before `cutoff` (YYYY-MM-DD), pooled
  * the same way as computeDisposals. Used to value fund holdings at 1 January
- * for the fund schablonintakt - only the quantity is needed there, not the
- * cost basis, so this replays the same event kinds without tracking cost.
+ * for the fund schablonintakt.
  */
 export function quantityBefore(events: SecurityEvent[], cutoff: string): Map<string, number> {
-  const held = new Map<string, number>();
-  const sorted = [...events].filter((e) => e.date < cutoff).sort((a, b) => a.date.localeCompare(b.date));
-
-  for (const e of sorted) {
-    const quantity = held.get(e.symbol) ?? 0;
-    switch (e.kind) {
-      case 'ACQUIRE':
-        held.set(e.symbol, quantity + e.quantity);
-        break;
-      case 'DISPOSE':
-      case 'REMOVE':
-        held.set(e.symbol, Math.max(0, quantity - e.quantity));
-        break;
-      case 'SPLIT':
-        held.set(e.symbol, quantity * e.quantity);
-        break;
-      case 'REBOOK':
-        held.set(e.symbol, quantity - (e.replacedQuantity ?? 0) + e.quantity);
-        break;
-    }
-  }
-
-  return held;
+  const held = replay(events.filter((e) => e.date < cutoff), () => {});
+  return new Map([...held].map(([symbol, pos]) => [symbol, pos.quantity]));
 }
 
 export function computeTaxYear(input: TaxYearInput): TaxYearResult {
@@ -571,7 +606,7 @@ export function computeTaxYear(input: TaxYearInput): TaxYearResult {
   const cryptoLosses = cryptoDisposals.rows
     .filter((r) => r.result < 0)
     .reduce((s, r) => s - r.result, 0);
-  // 48 kap. 20 SS IL: a loss on andra tillgangar is deductible to 70 %, and
+  // 52 kap. 5 § IL: a loss on andra tillgangar is deductible to 70 %, and
   // there is no full quittning against gains in the same section first.
   const cryptoDeductible = cryptoGains - cryptoLosses * 0.7;
   const cryptoRewards = input.cryptoRewardsSek ?? 0;
@@ -628,6 +663,7 @@ export function computeTaxYear(input: TaxYearInput): TaxYearResult {
       deductibleResult,
       dividends: input.dividendsSek,
       interest: input.interestSek,
+      withholding: input.depaWithholdingSek ?? 0,
       fees: input.depaFeesSek,
       fundHoldings,
       fundHoldingsSek,

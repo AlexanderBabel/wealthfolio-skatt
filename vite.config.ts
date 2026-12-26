@@ -2,12 +2,9 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 
-// A Swedish tax year is a local calendar year, so every date in this addon is
-// read in the machine's own timezone - which makes the tests timezone
-// dependent by nature. Pinning them to the timezone the addon is actually for
-// keeps a CI runner on UTC honest: a trade at 22:00Z on 31 May is a 1 June
-// trade in Stockholm, and the tests should assert the Stockholm answer.
-process.env.TZ = 'Europe/Stockholm';
+// A Swedish tax year is counted in Stockholm. Running the tests on a clock far
+// from there catches any date that is read in the machine's own timezone.
+process.env.TZ = 'America/Los_Angeles';
 
 const hostProvidedDependencies = [
   '@tanstack/react-query',
@@ -35,7 +32,7 @@ const hostProvidedDependencies = [
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   test: {
-    env: { TZ: 'Europe/Stockholm' },
+    env: { TZ: 'America/Los_Angeles' },
   },
   define: {
     'process.env.NODE_ENV': JSON.stringify('production'),

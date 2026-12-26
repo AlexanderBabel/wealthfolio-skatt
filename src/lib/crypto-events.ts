@@ -1,15 +1,21 @@
-import type { ActivityDetails } from '@wealthfolio/addon-sdk';
-import { feeOf, quantityOf, amountOf } from './activities';
+import {
+  amountOf,
+  directionOf,
+  isCash,
+  isPaidInKind,
+  quantityOf,
+  grossOf,
+  type Activity,
+} from './activities';
 import { day } from './dates';
 import type { IncomeRow, SecurityEvent, Warning } from './swedish-tax';
 
 export interface CryptoHelpers {
-  /** Converts an activity's amount to the base currency at its own date. */
-  toSek: (activity: ActivityDetails) => number;
-  /** True when the other leg of this transfer is one of your own crypto accounts. */
-  landsInCrypto: (activity: ActivityDetails) => boolean;
-  /** The matching leg of a same-account, same-security re-booking, if there is one. */
-  rebookedWith: (activity: ActivityDetails) => ActivityDetails | undefined;
+  /** Converts a value - the activity's own unless given - to SEK at the activity's date. */
+  toSek: (activity: Activity, value?: number) => number;
+  /** The other leg of this transfer, in whichever account it is. */
+  pairOf: (activity: Activity) => Activity | undefined;
+  isCrypto: (accountId: string) => boolean;
 }
 
 export interface CryptoEvents {
@@ -19,6 +25,9 @@ export interface CryptoEvents {
   warnings: Warning[];
 }
 
+/** Two sides of a swap are worth about the same. Further apart, they are two separate things. */
+const SWAP_VALUE_RATIO = 2;
+
 /**
  * Turns the activities of every account marked Crypto into K4 avsnitt D
  * events.
@@ -27,151 +36,172 @@ export interface CryptoEvents {
  * live - what counts as a swap, what counts as a reward - and they are worth
  * testing directly rather than through a React query.
  */
-export function buildCryptoEvents(
-  activities: ActivityDetails[],
-  helpers: CryptoHelpers,
-): CryptoEvents {
-  const { toSek, landsInCrypto, rebookedWith } = helpers;
+export function buildCryptoEvents(all: Activity[], helpers: CryptoHelpers): CryptoEvents {
+  const { toSek, pairOf, isCrypto } = helpers;
   const events: SecurityEvent[] = [];
   const rewards: (IncomeRow & { sek: number })[] = [];
   const warnings: Warning[] = [];
+  const warn = (category: string, detail: string) => warnings.push({ category, detail });
 
-  /**
-   * A crypto-to-crypto swap arrives as a transfer out of one coin and a
-   * transfer in of another, same account, same day - exchanges book a
-   * "convert" and a token rebrand identically. Several transfers can land on
-   * the same day (a monthly reward drip alongside a real swap), so each
-   * outgoing leg takes the incoming leg closest to it in value rather than
-   * whichever the list happens to hold first.
-   */
-  const swapFor = new Map<string, ActivityDetails>();
-  const swapLegIn = new Set<string>();
-  const byDay = new Map<string, ActivityDetails[]>();
-  for (const a of activities) {
-    if (a.activityType !== 'TRANSFER_IN' && a.activityType !== 'TRANSFER_OUT') continue;
-    const key = `${a.accountId}|${day(a.date)}`;
-    byDay.set(key, [...(byDay.get(key) ?? []), a]);
-  }
-  for (const group of byDay.values()) {
-    const available = group.filter((a) => a.activityType === 'TRANSFER_IN');
-    for (const out of group.filter((a) => a.activityType === 'TRANSFER_OUT')) {
-      const outSek = toSek(out);
-      let best: ActivityDetails | undefined;
-      let bestGap = Infinity;
-      for (const candidate of available) {
-        if (candidate.assetSymbol === out.assetSymbol) continue;
-        if (swapLegIn.has(candidate.id)) continue;
-        const gap = Math.abs(toSek(candidate) - outSek);
-        if (gap < bestGap) {
-          best = candidate;
-          bestGap = gap;
-        }
-      }
-      if (best) {
-        swapFor.set(out.id, best);
-        swapLegIn.add(best.id);
-      }
-    }
-  }
+  const own = all.filter((a) => isCrypto(a.accountId));
+  const swapFor = pairSwaps(own, helpers);
 
-  for (const a of activities) {
+  for (const a of own) {
+    const income = a.activityType === 'INTEREST' || a.activityType === 'DIVIDEND';
+    // Money going in and out of an exchange is not a coin.
+    if (isCash(a) && !income) continue;
+
     const base = {
       date: day(a.date),
+      at: Date.parse(a.date),
       symbol: a.assetSymbol,
       name: a.assetName,
       account: a.accountName,
+      accountId: a.accountId,
     };
-    const fee = feeOf(a);
-    const feeSek = fee ? toSek({ ...a, amount: String(fee) }) : 0;
+    const quantity = quantityOf(a);
+    const noValue = () =>
+      warn(
+        'Crypto received with no value on record',
+        `${a.accountName}: ${quantity} ${a.assetSymbol} on ${base.date}, counted as worth 0.`,
+      );
+    const reward = (sek: number) => {
+      rewards.push({ ...base, quantity: quantity || undefined, amountSek: sek, sek, kind: income ? 'Interest' : undefined });
+      if (sek === 0) noValue();
+    };
 
-    switch (a.activityType) {
-      case 'BUY':
+    if (income) {
+      const sek = toSek(a, grossOf(a));
+      reward(sek);
+      if (isPaidInKind(a)) events.push({ ...base, kind: 'ACQUIRE', quantity, amountSek: sek });
+      continue;
+    }
+
+    if (a.activityType === 'BUY' || a.activityType === 'SELL') {
+      const kind = a.activityType === 'BUY' ? 'ACQUIRE' : 'DISPOSE';
+      events.push({ ...base, kind, quantity, amountSek: toSek(a) });
+      continue;
+    }
+
+    if (a.activityType === 'SPLIT') {
+      const ratio = amountOf(a);
+      if (ratio > 0) events.push({ ...base, kind: 'SPLIT', quantity: ratio, amountSek: 0 });
+      else warn('Splits without a ratio', `${a.accountName}: ${a.assetSymbol} on ${base.date}.`);
+      continue;
+    }
+
+    const direction = directionOf(a);
+    if (!direction) continue;
+
+    // The far side of a swap: a sale of what left, priced at what came back,
+    // which is also what the new coin cost.
+    const swapped = swapFor.get(a);
+    if (swapped) {
+      const amountSek = toSek(direction === 'IN' ? a : swapped);
+      events.push({ ...base, kind: direction === 'IN' ? 'ACQUIRE' : 'DISPOSE', quantity, amountSek });
+      if (amountSek === 0 && direction === 'IN') noValue();
+      continue;
+    }
+
+    const other = pairOf(a);
+    if (other && other.accountId === a.accountId) {
+      // Re-issued or migrated in place: the leg that arrives carries the cost.
+      if (direction === 'IN') {
         events.push({
           ...base,
-          kind: 'ACQUIRE',
-          quantity: quantityOf(a),
-          amountSek: toSek(a) + feeSek,
+          kind: 'REBOOK',
+          quantity,
+          fromSymbol: other.assetSymbol,
+          replacedQuantity: quantityOf(other),
+          amountSek: 0,
         });
-        break;
-      case 'SELL':
-        events.push({
-          ...base,
-          kind: 'DISPOSE',
-          quantity: quantityOf(a),
-          amountSek: toSek(a) - feeSek,
-        });
-        break;
-      case 'TRANSFER_IN': {
-        const rebooked = rebookedWith(a);
-        if (rebooked) {
-          events.push({
-            ...base,
-            kind: 'REBOOK',
-            quantity: quantityOf(a),
-            replacedQuantity: quantityOf(rebooked),
-            amountSek: 0,
-          });
-          break;
-        }
-        // Moving a coin between two of your own wallets is not an
-        // acquisition - the pooled average cost already carries across.
-        if (landsInCrypto(a)) break;
-
-        if (swapLegIn.has(a.id)) {
-          // The coin received in a swap. Its omkostnadsbelopp is what it was
-          // worth when it arrived, which is also the disposal value booked
-          // on the outgoing leg below.
-          events.push({ ...base, kind: 'ACQUIRE', quantity: quantityOf(a), amountSek: toSek(a) });
-          break;
-        }
-
-        // Nothing left it could have come from: a staking, earn or airdrop
-        // reward. Taxed as capital income the year it lands, and that same
-        // value becomes the coin's omkostnadsbelopp.
-        const valueSek = toSek(a);
-        rewards.push({
-          ...base,
-          quantity: quantityOf(a),
-          amountSek: valueSek,
-          sek: valueSek,
-          kind: 'Reward',
-        });
-        events.push({ ...base, kind: 'ACQUIRE', quantity: quantityOf(a), amountSek: valueSek });
-        break;
       }
-      case 'TRANSFER_OUT': {
-        if (rebookedWith(a)) break;
-        if (landsInCrypto(a)) break;
+      continue;
+    }
 
-        const received = swapFor.get(a.id);
-        if (received) {
-          // Forsaljningspriset is the market value of what you got in
-          // exchange, not what the coin you gave up was quoted at.
-          events.push({
-            ...base,
-            kind: 'DISPOSE',
-            quantity: quantityOf(a),
-            amountSek: toSek(received),
-          });
-          break;
-        }
+    if (other && isCrypto(other.accountId)) {
+      // Between two of your own wallets: the pooled average cost carries across.
+      if (direction === 'IN') continue;
+      const arrived = quantityOf(other);
+      events.push({ ...base, kind: 'MOVE', quantity: arrived, toAccountId: other.accountId, amountSek: 0 });
+      if (quantity - arrived > 1e-9) {
+        events.push({ ...base, kind: 'REMOVE', quantity: quantity - arrived, amountSek: 0 });
+        warn(
+          'Network fees paid in crypto',
+          `${a.accountName}: ${a.assetSymbol} on ${base.date}, ${arrived} arrived of ${quantity} sent. The ` +
+            `difference is taken off the holding and not counted as a sale.`,
+        );
+      }
+      continue;
+    }
 
-        events.push({ ...base, kind: 'REMOVE', quantity: quantityOf(a), amountSek: 0 });
-        warnings.push({
-          category: 'Crypto that left without a traceable destination',
-          detail:
-            `${a.accountName}: ${a.assetSymbol} left on ${base.date} and arrived in no tracked ` +
-            `account. Removed from the holding, not counted as a sale - check whether it was one.`,
-        });
-        break;
-      }
-      case 'SPLIT': {
-        const ratio = amountOf(a);
-        if (ratio > 0) events.push({ ...base, kind: 'SPLIT', quantity: ratio, amountSek: 0 });
-        break;
-      }
+    if (direction === 'OUT') {
+      events.push({ ...base, kind: 'REMOVE', quantity, amountSek: 0 });
+      warn(
+        'Crypto that left without a traceable destination',
+        `${a.accountName}: ${a.assetSymbol} left on ${base.date} and arrived in no tracked ` +
+          `account. Removed from the holding, not counted as a sale - check whether it was one.`,
+      );
+      continue;
+    }
+
+    const sek = toSek(a);
+    events.push({ ...base, kind: 'ACQUIRE', quantity, amountSek: sek });
+    if (other) {
+      warn(
+        'Crypto from an account not marked Crypto',
+        `${a.accountName}: ${a.assetSymbol} arrived on ${base.date} from ${other.accountName}. The value on ` +
+          `the row is used as what it cost.`,
+      );
+    } else {
+      // Nothing left it could have come from: a staking, earn or airdrop
+      // reward. Taxed as capital income the year it lands, and that same
+      // value becomes the coin's omkostnadsbelopp.
+      reward(sek);
     }
   }
 
   return { events, rewards, warnings };
+}
+
+/**
+ * A crypto-to-crypto swap arrives as a transfer out of one coin and a transfer
+ * in of another, same account, same day. Unless the two are linked, each
+ * outgoing leg takes the incoming leg closest to it in value: several can land
+ * on one day, such as a monthly reward beside a real swap.
+ */
+function pairSwaps(activities: Activity[], { toSek, pairOf }: CryptoHelpers): Map<Activity, Activity> {
+  const swaps = new Map<Activity, Activity>();
+  const link = (a: Activity, b: Activity) => swaps.set(a, b).set(b, a);
+  // An asset conversion is linked too, but it is a migration, not a trade.
+  const transfers = activities.filter((a) => directionOf(a) && a.activityType !== 'ADJUSTMENT' && !isCash(a));
+  const keyOf = (a: Activity) => `${a.accountId}|${day(a.date)}`;
+  const arrivals = new Map<string, Activity[]>();
+  for (const a of transfers) {
+    if (directionOf(a) !== 'IN' || pairOf(a)) continue;
+    arrivals.set(keyOf(a), [...(arrivals.get(keyOf(a)) ?? []), a]);
+  }
+
+  for (const out of transfers.filter((a) => directionOf(a) === 'OUT')) {
+    const linked = pairOf(out);
+    if (linked) {
+      if (linked.accountId === out.accountId && linked.assetSymbol !== out.assetSymbol && !isCash(linked)) {
+        link(out, linked);
+      }
+      continue;
+    }
+    const outSek = toSek(out);
+    const gap = (a: Activity) => Math.abs(toSek(a) - outSek);
+    const [best] = (arrivals.get(keyOf(out)) ?? [])
+      .filter((a) => {
+        if (swaps.has(a) || a.assetSymbol === out.assetSymbol) return false;
+        const inSek = toSek(a);
+        // Without a value on one side there is nothing to compare.
+        if (!inSek || !outSek) return true;
+        return Math.max(inSek, outSek) / Math.min(inSek, outSek) <= SWAP_VALUE_RATIO;
+      })
+      .sort((a, b) => gap(a) - gap(b));
+    if (best) link(out, best);
+  }
+  return swaps;
 }
