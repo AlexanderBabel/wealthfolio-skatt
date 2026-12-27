@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-27
+
 ### Fixed
 - **Layout on Wealthfolio 3.14.** Section headings were centred with no space before the count, and
   numbers in tables were not right-aligned.
