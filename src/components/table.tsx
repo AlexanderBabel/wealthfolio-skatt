@@ -84,9 +84,9 @@ export function IncomeTable({
             <TableCell className="font-medium">{row.symbol ?? '—'}</TableCell>
             <TableCell className="text-muted-foreground">{row.account}</TableCell>
             {showQuantity ? (
-              <TableCell className="text-right tabular-nums">{row.quantity ?? '—'}</TableCell>
+              <TableCell className="text-end tabular-nums">{row.quantity ?? '—'}</TableCell>
             ) : null}
-            <TableCell className="text-right">
+            <TableCell className="text-end">
               <Money value={row.amountSek} currency={currency} />
             </TableCell>
           </TableRow>
@@ -95,7 +95,7 @@ export function IncomeTable({
       <TableFooter>
         <TableRow>
           <TableCell colSpan={showQuantity ? 5 : 4}>Total</TableCell>
-          <TableCell className="text-right font-medium">
+          <TableCell className="text-end font-medium">
             <Money value={total} currency={currency} />
           </TableCell>
         </TableRow>

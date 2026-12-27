@@ -588,4 +588,41 @@ describe('computeTaxYearView', () => {
     });
     expect(categories(result)).toContain('Crypto trades with the cash cancelled out');
   });
+
+  describe('warnings about other years', () => {
+    const yearly = (activities: ActivityDetails[], year: number) =>
+      computeTaxYearView(data({ activities, wrappers: { depa: 'DEPA', w: 'CRYPTO' } }), year)
+        .result!.warnings.map((w) => w.category);
+
+    it('shows something that left only in the year it left', () => {
+      // At the average cost, so what remains costs the same a share either way.
+      const left = [
+        activity({ activityType: 'BUY', date: '2022-01-10', quantity: 10, amount: 100 }),
+        activity({ activityType: 'TRANSFER_OUT', date: '2023-02-01', quantity: 5, unitPrice: 10, amount: null }),
+      ];
+      expect(yearly(left, 2022)).toEqual([]);
+      expect(yearly(left, 2023)).toEqual(['Transfers out that went nowhere traceable']);
+      expect(yearly(left, 2024)).toEqual([]);
+    });
+
+    it('shows an uncertain cost for as long as it is held', () => {
+      const arrived = [
+        activity({ activityType: 'TRANSFER_IN', date: '2022-02-01', quantity: 10, unitPrice: 30, amount: null }),
+        activity({ activityType: 'SELL', date: '2023-06-01', quantity: 10, amount: 500 }),
+      ];
+      expect(yearly(arrived, 2022)).toEqual(['Transfers in at the cost on the row']);
+      expect(yearly(arrived, 2023)).toEqual(['Transfers in at the cost on the row']);
+      expect(yearly(arrived, 2024)).toEqual([]);
+    });
+
+    it('trusts a note that says the coin was bought', () => {
+      const bought = (comment: string) => [
+        activity({ accountId: 'w', activityType: 'BUY', date: '2024-02-01', assetSymbol: 'CCC', amount: 90, comment }),
+        activity({ accountId: 'w', activityType: 'DEPOSIT', date: '2024-02-01', assetId: '', assetSymbol: '', amount: 90 }),
+      ];
+      expect(yearly(bought('deposit'), 2024)).toEqual(['Crypto trades with the cash cancelled out']);
+      expect(yearly(bought('Bought CCC'), 2024)).toEqual([]);
+      expect(yearly(bought('withdrawal fee'), 2024)).toEqual([]);
+    });
+  });
 });

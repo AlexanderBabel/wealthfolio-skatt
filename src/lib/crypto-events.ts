@@ -41,7 +41,8 @@ export function buildCryptoEvents(all: Activity[], helpers: CryptoHelpers): Cryp
   const events: SecurityEvent[] = [];
   const rewards: (IncomeRow & { sek: number })[] = [];
   const warnings: Warning[] = [];
-  const warn = (category: string, detail: string) => warnings.push({ category, detail });
+  const warn = (category: string, detail: string, about: Pick<Warning, 'date' | 'symbol'>) =>
+    warnings.push({ category, detail, ...about });
 
   const own = all.filter((a) => isCrypto(a.accountId));
   const swapFor = pairSwaps(own, helpers);
@@ -59,11 +60,14 @@ export function buildCryptoEvents(all: Activity[], helpers: CryptoHelpers): Cryp
       account: a.accountName,
       accountId: a.accountId,
     };
+    const left = { date: base.date };
+    const costInDoubt = { date: base.date, symbol: a.assetSymbol };
     const quantity = quantityOf(a);
     const noValue = () =>
       warn(
         'Crypto received with no value on record',
         `${a.accountName}: ${quantity} ${a.assetSymbol} on ${base.date}, counted as worth 0.`,
+        costInDoubt,
       );
     const reward = (sek: number) => {
       rewards.push({ ...base, quantity: quantity || undefined, amountSek: sek, sek, kind: income ? 'Interest' : undefined });
@@ -86,7 +90,7 @@ export function buildCryptoEvents(all: Activity[], helpers: CryptoHelpers): Cryp
     if (a.activityType === 'SPLIT') {
       const ratio = amountOf(a);
       if (ratio > 0) events.push({ ...base, kind: 'SPLIT', quantity: ratio, amountSek: 0 });
-      else warn('Splits without a ratio', `${a.accountName}: ${a.assetSymbol} on ${base.date}.`);
+      else warn('Splits without a ratio', `${a.accountName}: ${a.assetSymbol} on ${base.date}.`, costInDoubt);
       continue;
     }
 
@@ -133,6 +137,7 @@ export function buildCryptoEvents(all: Activity[], helpers: CryptoHelpers): Cryp
           'Network fees paid in crypto',
           `${a.accountName}: ${a.assetSymbol} on ${base.date}, ${arrived} arrived of ${quantity} sent. The ` +
             `difference is ${amountSek > 0 ? 'counted as sold for what it was worth' : 'taken off the holding, with no value to count it as sold for'}.`,
+          left,
         );
       }
       continue;
@@ -144,6 +149,7 @@ export function buildCryptoEvents(all: Activity[], helpers: CryptoHelpers): Cryp
         'Crypto that left without a traceable destination',
         `${a.accountName}: ${a.assetSymbol} left on ${base.date} and arrived in no tracked ` +
           `account. Removed from the holding, not counted as a sale - check whether it was one.`,
+        left,
       );
       continue;
     }
@@ -155,6 +161,7 @@ export function buildCryptoEvents(all: Activity[], helpers: CryptoHelpers): Cryp
         'Crypto from an account not marked Crypto',
         `${a.accountName}: ${a.assetSymbol} arrived on ${base.date} from ${other.accountName}. The value on ` +
           `the row is used as what it cost.`,
+        costInDoubt,
       );
     } else {
       // Nothing left it could have come from: a staking, earn or airdrop

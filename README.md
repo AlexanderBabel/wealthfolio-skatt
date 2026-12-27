@@ -217,7 +217,7 @@ value. Nothing is declared until all of it is used; after that, what comes out i
 declared when the balance is empty, and counts in full. Skatteverket's worked examples
 ([Utländsk valuta](https://www.skatteverket.se/privat/skatter/vardepapper/omovrigavardepapper/utlandskvaluta.4.233f91f71260075abe8800098753.html))
 are the tests. A balance that goes below zero has rows missing, or is a loan, and gives a warning
-instead of a figure. A sale you convert to SEK within 30 days may instead be declared at the rate of
+instead of a figure, unless the money that covers it arrives within a week. A sale you convert to SEK within 30 days may instead be declared at the rate of
 the conversion, as one figure in avsnitt A; the addon keeps the two apart, and the sum is the same.
 
 **Interest paid** (rows with the subtype `INTEREST_CHARGE`, in a depå or an ISK) is deducted in full

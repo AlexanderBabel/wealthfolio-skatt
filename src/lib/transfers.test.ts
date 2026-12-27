@@ -71,3 +71,32 @@ describe('pairRenames', () => {
     expect(renamed(out(), into({ assetSymbol: 'BBB', date: '2025-03-11T12:00:00Z' }))).toBe(0);
   });
 });
+
+describe('pairTransfers with notes', () => {
+  describe('on coins', () => {
+    const pair = (legs: Activity[]) => pairTransfers(legs, () => 0.02, () => true);
+
+    it('reads two coins under the same note as one swap, whatever they are priced at', () => {
+      const [gone, came] = [out({ comment: 'Convert Dust' }), into({ assetSymbol: 'BBB', comment: 'Convert Dust' })];
+      expect(pair([gone, came]).get(gone)).toBe(came);
+    });
+
+    it('keeps a swap and a withdrawal of what it bought apart', () => {
+      const sold = out({ comment: 'AAA > BBB' });
+      const bought = into({ assetSymbol: 'BBB', comment: 'AAA > BBB' });
+      const withdrawn = out({ assetSymbol: 'BBB', comment: 'Withdraw BBB' });
+      const pairs = pair([withdrawn, bought, sold]);
+      expect(pairs.get(sold)).toBe(bought);
+      expect(pairs.has(withdrawn)).toBe(false);
+    });
+
+    it('still pairs a coin re-issued under one note', () => {
+      const [gone, came] = [out({ comment: 'Conversion' }), into({ comment: 'Conversion', quantity: '20' })];
+      expect(pair([gone, came]).get(gone)).toBe(came);
+    });
+  });
+
+  it('does not read a shared note on two shares as a swap', () => {
+    expect(pairTransfers([out({ comment: 'x' }), into({ assetSymbol: 'BBB', comment: 'x' })]).size).toBe(0);
+  });
+});

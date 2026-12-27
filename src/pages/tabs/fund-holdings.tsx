@@ -81,17 +81,17 @@ export function FundHoldings({
             <TableRow key={row.symbol}>
               <TableCell>
                 <span className="font-medium">{row.symbol}</span>
-                {row.name ? <span className="ml-2 text-muted-foreground">{row.name}</span> : null}
+                {row.name ? <span className="ms-2 text-muted-foreground">{row.name}</span> : null}
               </TableCell>
               <TableCell className="text-muted-foreground">{row.typeLabel ?? '—'}</TableCell>
-              <TableCell className="text-right tabular-nums">{row.quantity}</TableCell>
-              <TableCell className="text-right">
+              <TableCell className="text-end tabular-nums">{row.quantity}</TableCell>
+              <TableCell className="text-end">
                 <Money value={row.priceSek} currency={currency} />
               </TableCell>
-              <TableCell className="text-right">
+              <TableCell className="text-end">
                 <Money value={row.valueSek} currency={currency} />
               </TableCell>
-              <TableCell className="text-right font-medium">
+              <TableCell className="text-end font-medium">
                 <Money value={row.schablonintakt} currency={currency} />
               </TableCell>
             </TableRow>
@@ -100,10 +100,10 @@ export function FundHoldings({
         <TableFooter>
           <TableRow>
             <TableCell colSpan={4}>Total</TableCell>
-            <TableCell className="text-right">
+            <TableCell className="text-end">
               <Money value={sorted.reduce((s, r) => s + r.valueSek, 0)} currency={currency} />
             </TableCell>
-            <TableCell className="text-right">
+            <TableCell className="text-end">
               <Money value={sorted.reduce((s, r) => s + r.schablonintakt, 0)} currency={currency} />
             </TableCell>
           </TableRow>

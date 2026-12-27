@@ -23,7 +23,7 @@ export function Warnings({ warnings }: { warnings: Warning[] }) {
               <summary className="cursor-pointer">
                 {category} <span className="text-muted-foreground">({details.length})</span>
               </summary>
-              <ul className="list-disc space-y-1 py-1 pl-6 text-muted-foreground">
+              <ul className="list-disc space-y-1 py-1 ps-6 text-muted-foreground">
                 {details.map((detail) => (
                   <li key={detail}>{detail}</li>
                 ))}

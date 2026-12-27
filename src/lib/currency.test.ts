@@ -67,4 +67,18 @@ describe('currencyDisposals', () => {
     expect(rows).toEqual([]);
     expect(warnings.map((w) => w.category)).toEqual(['Currency balances that go below zero']);
   });
+
+  it('waits a week for money that was still settling', () => {
+    // 200 spent against 100, with the missing 150 in four days later.
+    const settling = [move('2024-01-10', 100, 10), move('2024-02-10', -200, 10), move('2024-02-14', 150, 10)];
+    const { rows, warnings } = currencyDisposals([...settling, move('2024-06-10', -50, 12)], 2024);
+    expect(warnings).toEqual([]);
+    expect(rows.map((r) => [r.date, r.result])).toEqual([['2024-06-10', 100]]);
+  });
+
+  it('does not wait longer than that, or for too little', () => {
+    const start = [move('2024-01-10', 100, 10), move('2024-02-10', -200, 10)];
+    expect(currencyDisposals([...start, move('2024-02-18', 150, 10)], 2024).warnings).toHaveLength(1);
+    expect(currencyDisposals([...start, move('2024-02-14', 50, 10)], 2024).warnings).toHaveLength(1);
+  });
 });

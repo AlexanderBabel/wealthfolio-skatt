@@ -96,7 +96,7 @@ export function AccountsTab({
                 <TableCell className="font-medium">
                   {account.name}
                   {isChanged ? (
-                    <Badge variant="info" className="ml-2">
+                    <Badge variant="info" className="ms-2">
                       unsaved
                     </Badge>
                   ) : null}
@@ -151,7 +151,7 @@ export function AccountsTab({
             </Button>
             <Button size="sm" onClick={() => mutation.mutate(current)} disabled={mutation.isPending}>
               <RefreshCw
-                className={`mr-2 h-4 w-4 ${mutation.isPending ? 'animate-spin' : ''}`}
+                className={`me-2 h-4 w-4 ${mutation.isPending ? 'animate-spin' : ''}`}
               />
               Save and re-read portfolio
             </Button>

@@ -87,21 +87,21 @@ export function SortableHead<K extends string>({
 }) {
   const active = sort.key === column;
   const Icon = !active ? ChevronsUpDown : sort.direction === 'asc' ? ArrowUp : ArrowDown;
+  const icon = <Icon className={`h-3.5 w-3.5 ${active ? '' : 'opacity-40'}`} aria-hidden />;
 
   return (
     <TableHead
       aria-sort={active ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
-      className={align === 'right' ? 'text-right' : undefined}
+      className={align === 'right' ? 'text-end' : undefined}
     >
       <button
         type="button"
         onClick={() => onToggle(column)}
-        className={`inline-flex items-center gap-1 hover:text-foreground ${
-          align === 'right' ? 'flex-row-reverse' : ''
-        } ${active ? 'text-foreground' : ''}`}
+        className={`inline-flex items-center gap-1 hover:text-foreground ${active ? 'text-foreground' : ''}`}
       >
+        {align === 'right' ? icon : null}
         {children}
-        <Icon className={`h-3.5 w-3.5 ${active ? '' : 'opacity-40'}`} aria-hidden />
+        {align === 'right' ? null : icon}
       </button>
     </TableHead>
   );

@@ -31,7 +31,7 @@ export function Section({
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="space-y-2">
       <div className="flex items-start justify-between gap-4">
-        <CollapsibleTrigger className="flex flex-1 items-start gap-2 text-left">
+        <CollapsibleTrigger className="flex flex-1 items-start gap-2 text-start">
           <ChevronRight
             aria-hidden
             className={`mt-1 h-4 w-4 shrink-0 text-muted-foreground transition-transform ${
@@ -42,7 +42,7 @@ export function Section({
             <h4 className="text-base font-semibold tracking-tight">
               {title}
               {count ? (
-                <span className="ml-2 text-sm font-normal text-muted-foreground">{count}</span>
+                <span className="ms-2 text-sm font-normal text-muted-foreground">{count}</span>
               ) : null}
             </h4>
             {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}

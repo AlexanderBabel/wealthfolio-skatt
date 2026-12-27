@@ -1,3 +1,4 @@
+import { daysBetween } from './dates';
 import type { K4Row, Warning } from './swedish-tax';
 
 /** Foreign money entering (+) or leaving (-) an account, and what it was worth in SEK then. */
@@ -14,6 +15,23 @@ export interface CashMove {
 
 /** Less than this left, in the currency itself, is what rounding leaves of an empty balance. */
 const EMPTY = 1;
+/** A sale settles days after the purchase it pays for, and a tax is drawn before you top up. */
+const SETTLEMENT_DAYS = 7;
+
+/** Moves the money that covers the withdrawal at `i` to just before it, when it is on its way. */
+function settle(balance: CashMove[], i: number, held: number): void {
+  let short = -(held + balance[i].amount);
+  const coming: CashMove[] = [];
+  for (const m of balance.slice(i + 1)) {
+    if (short < EMPTY || daysBetween(balance[i].date, m.date) > SETTLEMENT_DAYS) break;
+    if (m.amount <= 0) continue;
+    coming.push(m);
+    short -= m.amount;
+  }
+  if (short >= EMPTY || !coming.length) return;
+  for (const m of coming) balance.splice(balance.indexOf(m), 1);
+  balance.splice(i, 0, ...coming);
+}
 
 /**
  * K4 avsnitt C for foreign cash. A balance is a claim on the bank, and every
@@ -41,7 +59,9 @@ export function currencyDisposals(moves: CashMove[], year: number): { rows: K4Ro
     let cost = 0;
     let overdrawn: string | undefined;
 
-    for (const [i, m] of sorted.entries()) {
+    for (let i = 0; i < sorted.length; i++) {
+      if (sorted[i].amount < 0) settle(sorted, i, held);
+      const m = sorted[i];
       held += m.amount;
       if (m.amount >= 0) {
         cost += m.sek;

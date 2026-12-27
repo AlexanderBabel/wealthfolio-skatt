@@ -16,10 +16,15 @@ const same = (a: number, b: number) => Math.abs(a - b) < 1e-9;
  *
  * `feeTolerance` is the share of the units that may get lost on the way: coins
  * pay their network fee out of what is sent.
+ *
+ * `isCoin` marks the rows where one thing leaving and another arriving is a
+ * trade. An exchange writes the same note on both halves of one, which tells a
+ * swap from a withdrawal of what the swap bought.
  */
 export function pairTransfers(
   activities: Activity[],
   feeTolerance: (a: Activity) => number = () => 0,
+  isCoin: (a: Activity) => boolean = () => false,
 ): Map<Activity, Activity> {
   const pairs = new Map<Activity, Activity>();
   const legs = activities
@@ -52,8 +57,15 @@ export function pairTransfers(
 
   // Linked by Wealthfolio or the importer: no guessing needed.
   match((a) => a.sourceGroupId, () => true);
+  // Two coins under one note: the two halves of a swap.
+  match(
+    (a) => (isCoin(a) && !isCash(a) && a.comment ? `${a.accountId}|${a.comment}` : null),
+    (o, i, days) => o.assetSymbol !== i.assetSymbol && days === 0,
+  );
+  const reissued = (o: Activity, i: Activity) =>
+    !isCash(i) && o.accountId === i.accountId && (!isCoin(i) || (o.comment ?? '') === (i.comment ?? ''));
   // A split: the same security leaves and re-enters one account.
-  match(thingOf, (o, i, days) => !isCash(i) && o.accountId === i.accountId && days === 0);
+  match(thingOf, (o, i, days) => reissued(o, i) && days === 0);
   // A move between two accounts: the same units on both sides.
   match(thingOf, (o, i, days) => {
     const [sent, arrived] = [unitsOf(o), unitsOf(i)];
@@ -63,7 +75,7 @@ export function pairTransfers(
       (same(sent, arrived) || (arrived < sent && arrived >= sent * (1 - feeTolerance(i))))
     );
   });
-  match(thingOf, (o, i, days) => !isCash(i) && o.accountId === i.accountId && days <= SPLIT_DAYS);
+  match(thingOf, (o, i, days) => reissued(o, i) && days <= SPLIT_DAYS);
   return pairs;
 }
 

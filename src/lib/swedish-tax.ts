@@ -111,6 +111,14 @@ export interface IskAccountResult extends IskAccount {
 export interface Warning {
   category: string;
   detail: string;
+  /** The day it is about, YYYY-MM-DD. Without one it is shown every year. */
+  date?: string;
+  /**
+   * Set when the cost of this is in doubt, so it matters for as long as any is
+   * held. A dated warning without it matters only the year it happened: what
+   * leaves goes at the average cost, and changes nothing for what remains.
+   */
+  symbol?: string;
 }
 
 export interface SecurityEvent {
@@ -527,6 +535,7 @@ export function computeDisposals(
         ? 'no purchase on record, schablonmetoden (20 %) used'
         : 'no purchase on record, omkostnadsbelopp 0 - fill in by hand';
       warnings.push({
+        date: e.date,
         category: 'Sales with no purchase on record',
         detail: schablonAllowed
           ? `${e.account}: ${e.symbol} sold ${e.date}, omkostnadsbelopp set to 20 % of the proceeds.`
@@ -540,6 +549,7 @@ export function computeDisposals(
       if (overdraft > Math.max(QUANTITY_EPSILON, pos.quantity * QUANTITY_EPSILON)) {
         note = 'sold more than the recorded holding';
         warnings.push({
+          date: e.date,
           category: 'Sales larger than the recorded holding',
           detail:
             `${e.account}: ${e.symbol} sold ${e.date}, ${e.quantity} sold against ` +
@@ -568,6 +578,8 @@ export function computeDisposals(
 
   replay(events, onDispose, (e) =>
     warnings.push({
+      date: e.date,
+      symbol: e.symbol,
       category: 'Splits and exchanges with no purchase on record',
       detail: `${e.account}: ${e.fromSymbol ?? e.symbol} on ${e.date}, with no holding to carry the cost over from.`,
     }),

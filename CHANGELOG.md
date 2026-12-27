@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Layout on Wealthfolio 3.14.** Section headings were centred with no space before the count, and
+  numbers in tables were not right-aligned.
+- **Coin swaps read as something else.** A swap on the day its coin was withdrawn, and small balances
+  converted to another coin, could be read as a split or as coins that disappeared. They are sales.
+  This can change earlier years in avsnitt D.
+- **Foreign cash short for up to a week** while a sale settles no longer stops the calculation for
+  that currency.
+
+### Changed
+- **Fewer warnings.** One about something that left or was sold shows only in the year it happened. One
+  about what something cost shows for as long as you hold it. A coin purchase or fee that its note
+  already explains is no longer flagged.
+
 ## [1.3.0] - 2026-12-26
 
 **Several figures were wrong in earlier versions, in the K4 export too. If you filed with them,

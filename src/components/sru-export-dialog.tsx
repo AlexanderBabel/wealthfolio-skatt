@@ -134,7 +134,7 @@ export function SruExportDialog({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger render={<Button variant="outline" size="sm" />}>
-        <Landmark className="mr-2 h-4 w-4" />
+        <Landmark className="me-2 h-4 w-4" />
         Export to Skatteverket
       </DialogTrigger>
       <DialogContent>
@@ -252,7 +252,7 @@ export function SruExportDialog({
           {errors.length > 0 ? (
             <Alert variant="destructive">
               <AlertDescription>
-                <ul className="list-disc pl-4">
+                <ul className="list-disc ps-4">
                   {errors.map((e) => (
                     <li key={e}>{e}</li>
                   ))}

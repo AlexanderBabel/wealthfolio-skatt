@@ -102,7 +102,7 @@ export function CryptoTab({
         action={
           crypto.rows.length > 0 ? (
             <Button variant="outline" size="sm" onClick={exportCsv}>
-              <Download className="mr-2 h-4 w-4" />
+              <Download className="me-2 h-4 w-4" />
               Export CSV
             </Button>
           ) : undefined
@@ -154,21 +154,21 @@ export function CryptoTab({
                   <TableCell>
                     <span className="font-medium">{row.symbol}</span>
                     {row.note ? (
-                      <Badge variant="warning" className="ml-2">
+                      <Badge variant="warning" className="ms-2">
                         {row.note}
                       </Badge>
                     ) : null}
                   </TableCell>
                   <TableCell className="text-muted-foreground">{row.account}</TableCell>
-                  <TableCell className="text-right tabular-nums">{row.quantity}</TableCell>
-                  <TableCell className="text-right">
+                  <TableCell className="text-end tabular-nums">{row.quantity}</TableCell>
+                  <TableCell className="text-end">
                     <Money value={row.forsaljningspris} currency={currency} />
                   </TableCell>
-                  <TableCell className="text-right">
+                  <TableCell className="text-end">
                     <Money value={row.omkostnadsbelopp} currency={currency} />
                   </TableCell>
                   <TableCell
-                    className={`text-right font-medium ${row.result < 0 ? 'text-destructive' : ''}`}
+                    className={`text-end font-medium ${row.result < 0 ? 'text-destructive' : ''}`}
                   >
                     <Money value={row.result} currency={currency} />
                   </TableCell>

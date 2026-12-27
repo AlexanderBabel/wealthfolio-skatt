@@ -94,7 +94,7 @@ export function IskTab({ result, currency }: { result: TaxYearResult; currency: 
               Account
             </SortableHead>
             {quarters.map((q) => (
-              <TableHead key={q} className="text-right">
+              <TableHead key={q} className="text-end">
                 {q}
               </TableHead>
             ))}
@@ -117,7 +117,7 @@ export function IskTab({ result, currency }: { result: TaxYearResult; currency: 
             <TableRow key={account.accountId}>
               <TableCell className="font-medium">{account.name}</TableCell>
               {account.quarterValues.map((value, index) => (
-                <TableCell key={index} className="text-right">
+                <TableCell key={index} className="text-end">
                   {value === null ? (
                     <span className="text-muted-foreground">no data</span>
                   ) : (
@@ -132,16 +132,16 @@ export function IskTab({ result, currency }: { result: TaxYearResult; currency: 
                   )}
                 </TableCell>
               ))}
-              <TableCell className="text-right">
+              <TableCell className="text-end">
                 <Money value={account.deposits} currency={currency} />
               </TableCell>
-              <TableCell className="text-right">
+              <TableCell className="text-end">
                 <Money value={account.kapitalunderlag} currency={currency} />
               </TableCell>
-              <TableCell className="text-right text-muted-foreground">
+              <TableCell className="text-end text-muted-foreground">
                 −<Money value={account.fribeloppShare} currency={currency} />
               </TableCell>
-              <TableCell className="text-right font-medium">
+              <TableCell className="text-end font-medium">
                 <Money value={account.schablonintakt} currency={currency} />
               </TableCell>
             </TableRow>
@@ -150,19 +150,19 @@ export function IskTab({ result, currency }: { result: TaxYearResult; currency: 
         <TableFooter>
           <TableRow>
             <TableCell colSpan={5}>Total</TableCell>
-            <TableCell className="text-right">
+            <TableCell className="text-end">
               <Money
                 value={result.isk.accounts.reduce((sum, a) => sum + a.deposits, 0)}
                 currency={currency}
               />
             </TableCell>
-            <TableCell className="text-right">
+            <TableCell className="text-end">
               <Money value={result.isk.kapitalunderlag} currency={currency} />
             </TableCell>
-            <TableCell className="text-right">
+            <TableCell className="text-end">
               −<Money value={result.isk.fribeloppApplied} currency={currency} />
             </TableCell>
-            <TableCell className="text-right">
+            <TableCell className="text-end">
               <Money value={result.isk.schablonintakt} currency={currency} />
             </TableCell>
           </TableRow>

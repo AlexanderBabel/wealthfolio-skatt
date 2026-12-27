@@ -26,24 +26,24 @@ export function SectionC({ result, currency }: { result: TaxYearResult; currency
           <TableHeader>
             <TableRow>
               <TableHead>Currency or security</TableHead>
-              <TableHead className="text-right">Quantity</TableHead>
-              <TableHead className="text-right">Proceeds</TableHead>
-              <TableHead className="text-right">Cost basis</TableHead>
-              <TableHead className="text-right">Result</TableHead>
+              <TableHead className="text-end">Quantity</TableHead>
+              <TableHead className="text-end">Proceeds</TableHead>
+              <TableHead className="text-end">Cost basis</TableHead>
+              <TableHead className="text-end">Result</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {rows.map((row) => (
               <TableRow key={row.symbol}>
                 <TableCell className="font-medium">{row.name ?? row.symbol}</TableCell>
-                <TableCell className="text-right tabular-nums">{Math.round(row.quantity)}</TableCell>
-                <TableCell className="text-right">
+                <TableCell className="text-end tabular-nums">{Math.round(row.quantity)}</TableCell>
+                <TableCell className="text-end">
                   <Money value={row.forsaljningspris} currency={currency} />
                 </TableCell>
-                <TableCell className="text-right">
+                <TableCell className="text-end">
                   <Money value={row.omkostnadsbelopp} currency={currency} />
                 </TableCell>
-                <TableCell className={`text-right font-medium ${row.forlust > 0 ? 'text-destructive' : ''}`}>
+                <TableCell className={`text-end font-medium ${row.forlust > 0 ? 'text-destructive' : ''}`}>
                   <Money value={row.vinst - row.forlust} currency={currency} />
                 </TableCell>
               </TableRow>

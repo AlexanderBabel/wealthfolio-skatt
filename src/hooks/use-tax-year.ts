@@ -60,7 +60,8 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
   const now = today();
   const partial = String(year) === now.slice(0, 4);
   const warnings: Warning[] = [];
-  const warn = (category: string, detail: string) => warnings.push({ category, detail });
+  const warn = (category: string, detail: string, about?: Pick<Warning, 'date' | 'symbol'>) =>
+    warnings.push({ category, detail, ...about });
 
   const wrapperOf = (accountId: string): Wrapper => data.wrappers[accountId] ?? 'IGNORE';
   const activities: Activity[] = data.activities.filter(isPosted);
@@ -103,9 +104,8 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
     return value;
   };
 
-  const pairs = pairTransfers(activities, (a) =>
-    wrapperOf(a.accountId) === 'CRYPTO' ? NETWORK_FEE_TOLERANCE : 0,
-  );
+  const isCoin = (a: Activity) => wrapperOf(a.accountId) === 'CRYPTO';
+  const pairs = pairTransfers(activities, (a) => (isCoin(a) ? NETWORK_FEE_TOLERANCE : 0), isCoin);
   pairRenames(
     activities.filter((a) => wrapperOf(a.accountId) !== 'CRYPTO'),
     pairs,
@@ -318,6 +318,7 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
           'Splits without a ratio',
           `${a.accountName}: ${a.assetSymbol} split on ${date} carries no ratio, so the ` +
             `cost basis per share is left as it was.`,
+          { date, symbol: a.assetSymbol },
         );
       }
     } else if (directionOf(a)) {
@@ -340,6 +341,7 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
             'Securities exchanged with the cost carried over',
             `${a.accountName}: ${other.assetSymbol} became ${a.assetSymbol} on ${date}. Not a sale when the ` +
               `issuer renamed or merged it. A switch you asked for yourself is one, and belongs in K4.`,
+            { date, symbol: a.assetSymbol },
           );
         }
       } else if (directionOf(a) === 'OUT') {
@@ -363,6 +365,7 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
             `${a.accountName}: ${a.assetSymbol} left on ${date} and arrived in ` +
               `${other ? 'an account that is not tracked here' : 'no tracked account'}. ` +
               `Removed from the holding, not counted as a sale.`,
+            { date },
           );
         }
       } else if (other && wrapperOf(other.accountId) === 'DEPA') {
@@ -376,6 +379,7 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
           'Transfers in at the cost on the row',
           `${a.accountName}: ${quantity} ${a.assetSymbol} arrived on ${date} from no depa of yours. The cost on ` +
             `the row is used. For a spin-off (lex Asea) part of the parent's cost belongs here instead.`,
+          { date, symbol: a.assetSymbol },
         );
       }
     }
@@ -465,7 +469,8 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
   for (const a of activities) {
     if (!isCrypto(a.accountId) || isCash(a)) continue;
     const mirror = a.activityType === 'SELL' ? 'WITHDRAWAL' : a.activityType === 'BUY' ? 'DEPOSIT' : undefined;
-    if (!mirror || amountOf(a) === 0) continue;
+    // The note can say what the row was: a card purchase, or a network fee.
+    if (!mirror || amountOf(a) === 0 || /\b(bought|sold|fee)\b/i.test(a.comment ?? '')) continue;
     const cancelled = cashByAccountDay(a).some(
       (c) => c.activityType === mirror && c.currency === a.currency && amountOf(c) === amountOf(a),
     );
@@ -475,6 +480,7 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
         `${a.accountName}: ${a.assetSymbol} ${a.activityType} on ${day(a.date)}, beside a ` +
           `${mirror.toLowerCase()} of the same amount. Counted as a ${a.activityType === 'SELL' ? 'sale' : 'purchase'}: ` +
           `check that it was not a move between wallets or a reward.`,
+        { date: day(a.date), symbol: a.activityType === 'BUY' ? a.assetSymbol : undefined },
       );
     }
   }
@@ -577,8 +583,14 @@ export function computeTaxYearView(data: TaxData, year: number): TaxYearView {
     cryptoRewardRows,
   });
 
+  const heldBefore = [events, crypto.events].map((e) => quantityBefore(e, jan1));
+  const matters = ({ date, symbol }: Warning) => {
+    if (!date || date.slice(0, 4) === String(year)) return true;
+    return date < jan1 && !!symbol && heldBefore.some((held) => (held.get(symbol) ?? 0) > 1e-6);
+  };
+
   const seen = new Set<string>();
-  const merged = [...result.warnings, ...warnings].filter((w) => {
+  const merged = [...result.warnings, ...warnings].filter(matters).filter((w) => {
     const key = `${w.category}|${w.detail}`;
     if (seen.has(key)) return false;
     seen.add(key);
